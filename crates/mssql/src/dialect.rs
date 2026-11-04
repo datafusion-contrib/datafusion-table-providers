@@ -439,13 +439,11 @@ fn rewrite_expr(expr: &mut Expr, escape_national_strings: bool) {
             kind,
             expr,
             data_type,
-            array,
             format,
         } => Expr::Cast {
             kind,
             expr,
             data_type: rewrite_data_type(data_type),
-            array,
             format,
         },
         Expr::Substring {
@@ -808,7 +806,9 @@ mod tests {
     #[test]
     fn unparsed_plan_is_t_sql() {
         use datafusion::arrow::datatypes::{DataType as ArrowType, Field, Schema};
-        use datafusion::logical_expr::{col, lit, LogicalPlanBuilder, LogicalTableSource};
+        use datafusion::logical_expr::{
+            col, lit, LogicalPlanBuilder, LogicalTableSource, TableScanBuilder,
+        };
         use datafusion::sql::unparser::Unparser;
 
         let schema = Schema::new(vec![
@@ -816,23 +816,23 @@ mod tests {
             Field::new("name", ArrowType::Utf8, true),
             Field::new("flag", ArrowType::Boolean, true),
         ]);
-        let plan = LogicalPlanBuilder::scan_with_filters(
-            "users",
-            Arc::new(LogicalTableSource::new(Arc::new(schema))),
-            None,
-            vec![
-                col("flag"),
-                col("name").eq(lit("名前")),
-                col("id").gt(lit(1)),
-            ],
-        )
-        .unwrap()
-        .sort(vec![col("id").sort(true, true)])
-        .unwrap()
-        .limit(0, Some(10))
-        .unwrap()
-        .build()
-        .unwrap();
+        let table_scan =
+            TableScanBuilder::new("users", Arc::new(LogicalTableSource::new(Arc::new(schema))))
+                .with_filters(vec![
+                    col("flag"),
+                    col("name").eq(lit("名前")),
+                    col("id").gt(lit(1)),
+                ])
+                .build()
+                .unwrap();
+        let plan = LogicalPlanBuilder::table_scan(table_scan)
+            .unwrap()
+            .sort(vec![col("id").sort(true, true)])
+            .unwrap()
+            .limit(0, Some(10))
+            .unwrap()
+            .build()
+            .unwrap();
 
         let statement = Unparser::new(&MsSqlDialect {}).plan_to_sql(&plan).unwrap();
         let sql = rewrite_statement(statement, false).to_string();

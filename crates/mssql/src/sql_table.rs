@@ -116,7 +116,7 @@ impl TableProvider for MsSqlTable {
     async fn scan(
         &self,
         state: &dyn Session,
-        projection: Option<&Vec<usize>>,
+        projection: Option<&[usize]>,
         filters: &[Expr],
         limit: Option<usize>,
     ) -> DataFusionResult<Arc<dyn ExecutionPlan>> {
@@ -124,7 +124,7 @@ impl TableProvider for MsSqlTable {
             .base_table
             .scan(state, projection, filters, limit)
             .await?;
-        if projection.is_some_and(Vec::is_empty) {
+        if projection.is_some_and(|p| p.is_empty()) {
             // An empty projection (e.g. for `COUNT(*)`) is unparsed as `SELECT 1`: drop its column
             let no_columns: Vec<ProjectionExpr> = vec![];
             return Ok(Arc::new(ProjectionExec::try_new(no_columns, plan)?));
