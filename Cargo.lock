@@ -1842,8 +1842,9 @@ dependencies = [
 
 [[package]]
 name = "datafusion-federation"
-version = "0.6.0"
-source = "git+https://github.com/martin-g/datafusion-federation.git?branch=datafusion-56.0#2b4910eacaadec9060ef1b242d7b02ae2cf32ee8"
+version = "0.6.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f9a50b985b8b988aff047d905e296830005c3843fa66639c0b63e59ff3a3d4b2"
 dependencies = [
  "arrow-json",
  "async-stream",
@@ -2236,7 +2237,7 @@ dependencies = [
 
 [[package]]
 name = "datafusion-table-providers"
-version = "0.15.1"
+version = "0.16.0"
 dependencies = [
  "adbc_core",
  "adbc_driver_manager",
@@ -2291,7 +2292,7 @@ dependencies = [
 
 [[package]]
 name = "datafusion-table-providers-adbc"
-version = "0.15.1"
+version = "0.16.0"
 dependencies = [
  "adbc_core",
  "adbc_driver_manager",
@@ -2314,7 +2315,7 @@ dependencies = [
 
 [[package]]
 name = "datafusion-table-providers-cassandra"
-version = "0.15.1"
+version = "0.16.0"
 dependencies = [
  "arrow",
  "async-trait",
@@ -2333,7 +2334,7 @@ dependencies = [
 
 [[package]]
 name = "datafusion-table-providers-clickhouse"
-version = "0.15.1"
+version = "0.16.0"
 dependencies = [
  "arrow",
  "arrow-ipc",
@@ -2353,7 +2354,7 @@ dependencies = [
 
 [[package]]
 name = "datafusion-table-providers-common"
-version = "0.15.1"
+version = "0.16.0"
 dependencies = [
  "arrow",
  "async-trait",
@@ -2381,7 +2382,7 @@ dependencies = [
 
 [[package]]
 name = "datafusion-table-providers-duckdb"
-version = "0.15.1"
+version = "0.16.0"
 dependencies = [
  "arrow",
  "arrow-schema",
@@ -2407,7 +2408,7 @@ dependencies = [
 
 [[package]]
 name = "datafusion-table-providers-flightsql"
-version = "0.15.1"
+version = "0.16.0"
 dependencies = [
  "arrow-flight",
  "async-trait",
@@ -2424,7 +2425,7 @@ dependencies = [
 
 [[package]]
 name = "datafusion-table-providers-mongodb"
-version = "0.15.1"
+version = "0.16.0"
 dependencies = [
  "arrow",
  "arrow-schema",
@@ -2446,7 +2447,7 @@ dependencies = [
 
 [[package]]
 name = "datafusion-table-providers-mssql"
-version = "0.15.1"
+version = "0.16.0"
 dependencies = [
  "arrow",
  "async-stream",
@@ -2467,7 +2468,7 @@ dependencies = [
 
 [[package]]
 name = "datafusion-table-providers-mysql"
-version = "0.15.1"
+version = "0.16.0"
 dependencies = [
  "arrow",
  "async-stream",
@@ -2489,7 +2490,7 @@ dependencies = [
 
 [[package]]
 name = "datafusion-table-providers-odbc"
-version = "0.15.1"
+version = "0.16.0"
 dependencies = [
  "arrow-odbc",
  "async-stream",
@@ -2508,7 +2509,7 @@ dependencies = [
 
 [[package]]
 name = "datafusion-table-providers-oracle"
-version = "0.15.1"
+version = "0.16.0"
 dependencies = [
  "arrow",
  "async-stream",
@@ -2531,7 +2532,7 @@ dependencies = [
 
 [[package]]
 name = "datafusion-table-providers-postgres"
-version = "0.15.1"
+version = "0.16.0"
 dependencies = [
  "arrow",
  "arrow-json",
@@ -2566,7 +2567,7 @@ dependencies = [
 
 [[package]]
 name = "datafusion-table-providers-sqlite"
-version = "0.15.1"
+version = "0.16.0"
 dependencies = [
  "arrow",
  "arrow-schema",
