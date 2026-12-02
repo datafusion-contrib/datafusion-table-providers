@@ -23,6 +23,7 @@ use datafusion_table_providers_common::sql::arrow_sql_gen::arrow::map_data_type_
 use datafusion_table_providers_common::sql::arrow_sql_gen::statement::map_data_type_to_column_type;
 use geo_types::geometry::Point;
 use rust_decimal::Decimal;
+use schema::with_json_extension;
 use sea_query::{Alias, ColumnType, SeaRc};
 use snafu::prelude::*;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -373,12 +374,14 @@ pub fn rows_to_arrow(rows: &[Row], projected_schema: &Option<SchemaRef>) -> Resu
                 data_type = Some(DataType::Utf8);
             }
 
-            match &data_type {
-                Some(data_type) => {
-                    arrow_fields.push(Some(Field::new(column_name, data_type.clone(), nullable)));
+            arrow_fields.push(data_type.clone().map(|data_type| {
+                let field = Field::new(column_name, data_type, nullable);
+                if matches!(*column_type, Type::JSON | Type::JSONB) {
+                    with_json_extension(field)
+                } else {
+                    field
                 }
-                None => arrow_fields.push(None),
-            }
+            }));
             postgres_numeric_scales.push(numeric_scale);
             arrow_columns_builders
                 .push(map_data_type_to_array_builder_optional(data_type.as_ref()));
@@ -911,6 +914,14 @@ pub fn rows_to_arrow(rows: &[Row], projected_schema: &Option<SchemaRef>) -> Resu
                     ListBuilder<StringBuilder>,
                     String
                 ),
+                Type::JSON_ARRAY | Type::JSONB_ARRAY => handle_primitive_array_type!(
+                    postgres_type.clone(),
+                    builder,
+                    row,
+                    i,
+                    ListBuilder<StringBuilder>,
+                    JsonbRawString
+                ),
                 Type::BOOL_ARRAY => handle_primitive_array_type!(
                     Type::BOOL_ARRAY,
                     builder,
@@ -1265,6 +1276,9 @@ fn map_column_type_to_data_type(column_type: &Type, field_name: &str) -> Result<
         Type::BOOL => Ok(Some(DataType::Boolean)),
         // Schema validation will only allow JSONB columns when `UnsupportedTypeAction` is set to `String`, so it is safe to handle JSONB here as strings.
         Type::JSON | Type::JSONB => Ok(Some(DataType::Utf8)),
+        Type::JSON_ARRAY | Type::JSONB_ARRAY => Ok(Some(DataType::List(Arc::new(
+            with_json_extension(Field::new_list_field(DataType::Utf8, true)),
+        )))),
         // Inspect the scale from the first row. Precision will always be 38 for Decimal128.
         Type::NUMERIC => Ok(None),
         // Inspect the scale from the first row. Precision will always be 38 for Decimal128.
@@ -1427,6 +1441,12 @@ impl<'a> FromSql<'a> for JsonbRawString {
 
     fn accepts(ty: &Type) -> bool {
         matches!(*ty, Type::JSON | Type::JSONB)
+    }
+}
+
+impl AsRef<str> for JsonbRawString {
+    fn as_ref(&self) -> &str {
+        &self.0
     }
 }
 

@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use datafusion::arrow::{
     array::{
         types::Int8Type, ArrayBuilder, BinaryBuilder, BooleanBuilder, Date32Builder, Date64Builder,
@@ -15,10 +17,7 @@ use datafusion::arrow::{
 pub fn map_data_type_to_array_builder_optional(
     data_type: Option<&DataType>,
 ) -> Option<Box<dyn ArrayBuilder>> {
-    match data_type {
-        Some(data_type) => Some(map_data_type_to_array_builder(data_type)),
-        None => None,
-    }
+    data_type.map(map_data_type_to_array_builder)
 }
 
 #[allow(clippy::too_many_lines)]
@@ -96,22 +95,46 @@ pub fn map_data_type_to_array_builder(data_type: &DataType) -> Box<dyn ArrayBuil
         // We can't recursively call map_data_type_to_array_builder here because downcasting will not work if the
         // values_builder is boxed.
         DataType::List(values_field) | DataType::LargeList(values_field) => {
+            // The item field is part of the list `DataType`, so the built arrays must carry the
+            // requested one, extension metadata included.
+            let field = Arc::clone(values_field);
             match values_field.data_type() {
-                DataType::Int8 => Box::new(ListBuilder::new(Int8Builder::new())),
-                DataType::Int16 => Box::new(ListBuilder::new(Int16Builder::new())),
-                DataType::Int32 => Box::new(ListBuilder::new(Int32Builder::new())),
-                DataType::Int64 => Box::new(ListBuilder::new(Int64Builder::new())),
-                DataType::UInt32 => Box::new(ListBuilder::new(UInt32Builder::new())),
-                DataType::Float32 => Box::new(ListBuilder::new(Float32Builder::new())),
-                DataType::Float64 => Box::new(ListBuilder::new(Float64Builder::new())),
-                DataType::Decimal128(precision, scale) => Box::new(ListBuilder::new(
-                    Decimal128Builder::new()
-                        .with_precision_and_scale(*precision, *scale)
-                        .unwrap_or_default(),
-                )),
-                DataType::Utf8 => Box::new(ListBuilder::new(StringBuilder::new())),
-                DataType::Boolean => Box::new(ListBuilder::new(BooleanBuilder::new())),
-                DataType::Binary => Box::new(ListBuilder::new(BinaryBuilder::new())),
+                DataType::Int8 => Box::new(ListBuilder::new(Int8Builder::new()).with_field(field)),
+                DataType::Int16 => {
+                    Box::new(ListBuilder::new(Int16Builder::new()).with_field(field))
+                }
+                DataType::Int32 => {
+                    Box::new(ListBuilder::new(Int32Builder::new()).with_field(field))
+                }
+                DataType::Int64 => {
+                    Box::new(ListBuilder::new(Int64Builder::new()).with_field(field))
+                }
+                DataType::UInt32 => {
+                    Box::new(ListBuilder::new(UInt32Builder::new()).with_field(field))
+                }
+                DataType::Float32 => {
+                    Box::new(ListBuilder::new(Float32Builder::new()).with_field(field))
+                }
+                DataType::Float64 => {
+                    Box::new(ListBuilder::new(Float64Builder::new()).with_field(field))
+                }
+                DataType::Decimal128(precision, scale) => Box::new(
+                    ListBuilder::new(
+                        Decimal128Builder::new()
+                            .with_precision_and_scale(*precision, *scale)
+                            .unwrap_or_default(),
+                    )
+                    .with_field(field),
+                ),
+                DataType::Utf8 => {
+                    Box::new(ListBuilder::new(StringBuilder::new()).with_field(field))
+                }
+                DataType::Boolean => {
+                    Box::new(ListBuilder::new(BooleanBuilder::new()).with_field(field))
+                }
+                DataType::Binary => {
+                    Box::new(ListBuilder::new(BinaryBuilder::new()).with_field(field))
+                }
                 // List of struct (e.g. PostgreSQL composite arrays). The list values
                 // builder must be a concrete `StructBuilder` (not a boxed `dyn
                 // ArrayBuilder`) so callers can downcast to `ListBuilder<StructBuilder>`;
@@ -122,51 +145,51 @@ pub fn map_data_type_to_array_builder(data_type: &DataType) -> Box<dyn ArrayBuil
                         .iter()
                         .map(|f| map_data_type_to_array_builder(f.data_type()))
                         .collect();
-                    Box::new(ListBuilder::new(StructBuilder::new(
-                        struct_fields.clone(),
-                        field_builders,
-                    )))
+                    Box::new(
+                        ListBuilder::new(StructBuilder::new(struct_fields.clone(), field_builders))
+                            .with_field(field),
+                    )
                 }
                 _ => unimplemented!("Unsupported list value data type {:?}", data_type),
             }
         }
         DataType::FixedSizeList(values_field, size) => match values_field.data_type() {
-            DataType::Int8 => Box::new(FixedSizeListBuilder::new(
-                Int8Builder::new(),
-                size.to_owned(),
-            )),
-            DataType::Int16 => Box::new(FixedSizeListBuilder::new(
-                Int16Builder::new(),
-                size.to_owned(),
-            )),
-            DataType::Int32 => Box::new(FixedSizeListBuilder::new(
-                Int32Builder::new(),
-                size.to_owned(),
-            )),
-            DataType::Int64 => Box::new(FixedSizeListBuilder::new(
-                Int64Builder::new(),
-                size.to_owned(),
-            )),
-            DataType::UInt32 => Box::new(FixedSizeListBuilder::new(
-                UInt32Builder::new(),
-                size.to_owned(),
-            )),
-            DataType::Float32 => Box::new(FixedSizeListBuilder::new(
-                Float32Builder::new(),
-                size.to_owned(),
-            )),
-            DataType::Float64 => Box::new(FixedSizeListBuilder::new(
-                Float64Builder::new(),
-                size.to_owned(),
-            )),
-            DataType::Utf8 => Box::new(FixedSizeListBuilder::new(
-                StringBuilder::new(),
-                size.to_owned(),
-            )),
-            DataType::Boolean => Box::new(FixedSizeListBuilder::new(
-                BooleanBuilder::new(),
-                size.to_owned(),
-            )),
+            DataType::Int8 => Box::new(
+                FixedSizeListBuilder::new(Int8Builder::new(), *size)
+                    .with_field(Arc::clone(values_field)),
+            ),
+            DataType::Int16 => Box::new(
+                FixedSizeListBuilder::new(Int16Builder::new(), *size)
+                    .with_field(Arc::clone(values_field)),
+            ),
+            DataType::Int32 => Box::new(
+                FixedSizeListBuilder::new(Int32Builder::new(), *size)
+                    .with_field(Arc::clone(values_field)),
+            ),
+            DataType::Int64 => Box::new(
+                FixedSizeListBuilder::new(Int64Builder::new(), *size)
+                    .with_field(Arc::clone(values_field)),
+            ),
+            DataType::UInt32 => Box::new(
+                FixedSizeListBuilder::new(UInt32Builder::new(), *size)
+                    .with_field(Arc::clone(values_field)),
+            ),
+            DataType::Float32 => Box::new(
+                FixedSizeListBuilder::new(Float32Builder::new(), *size)
+                    .with_field(Arc::clone(values_field)),
+            ),
+            DataType::Float64 => Box::new(
+                FixedSizeListBuilder::new(Float64Builder::new(), *size)
+                    .with_field(Arc::clone(values_field)),
+            ),
+            DataType::Utf8 => Box::new(
+                FixedSizeListBuilder::new(StringBuilder::new(), *size)
+                    .with_field(Arc::clone(values_field)),
+            ),
+            DataType::Boolean => Box::new(
+                FixedSizeListBuilder::new(BooleanBuilder::new(), *size)
+                    .with_field(Arc::clone(values_field)),
+            ),
             _ => unimplemented!("Unsupported list value data type {:?}", data_type),
         },
         DataType::Null => Box::new(NullBuilder::new()),

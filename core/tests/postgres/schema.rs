@@ -17,6 +17,36 @@ use datafusion_table_providers::SOURCE_TYPE_METADATA_KEY;
 
 const COMPLEX_TABLE_SQL: &str = include_str!("scripts/complex_table.sql");
 
+/// `schema` pretty-printed with the entries of every metadata map sorted by key.
+///
+/// Field metadata is a `HashMap`, so `{:#?}` prints its entries in an unstable order. Each
+/// entry is on its own line, so sorting the lines between `metadata: {` and its closing brace
+/// sorts the entries.
+///
+/// Arrow 60 stores metadata sorted by key (<https://github.com/apache/arrow-rs/issues/10069>),
+/// so once DataFusion is on arrow 60 this can be replaced by plain `{:#?}`.
+fn format_schema(schema: &Schema) -> String {
+    let debug = format!("{schema:#?}");
+    let mut lines = Vec::new();
+    let mut entries: Option<Vec<&str>> = None;
+    for line in debug.lines() {
+        if let Some(block) = &mut entries {
+            if line.trim_start().starts_with('"') {
+                block.push(line);
+                continue;
+            }
+            block.sort_unstable();
+            lines.append(block);
+            entries = None;
+        }
+        lines.push(line);
+        if line.ends_with("metadata: {") {
+            entries = Some(Vec::new());
+        }
+    }
+    lines.join("\n")
+}
+
 fn get_schema() -> SchemaRef {
     let fields = vec![
         Field::new("id", DataType::Int32, false),
@@ -178,7 +208,7 @@ async fn test_postgres_schema_inference_complex_types() {
         );
     }
 
-    let pretty_schema = format!("{:#?}", table_provider.schema());
+    let pretty_schema = format_schema(&table_provider.schema());
     insta::assert_snapshot!(pretty_schema);
 
     // Tear down
@@ -222,7 +252,7 @@ async fn test_postgres_view_schema_inference() {
         .await
         .expect("to create table provider for view");
 
-    let pretty_schema = format!("{:#?}", table_provider.schema());
+    let pretty_schema = format_schema(&table_provider.schema());
     insta::assert_snapshot!(pretty_schema);
 
     // Tear down
@@ -266,7 +296,7 @@ async fn test_postgres_materialized_view_schema_inference() {
         .await
         .expect("to create table provider for materialized view");
 
-    let pretty_schema = format!("{:#?}", table_provider.schema());
+    let pretty_schema = format_schema(&table_provider.schema());
     insta::assert_snapshot!(pretty_schema);
 
     // Tear down
