@@ -9,6 +9,7 @@ description = "Shared infrastructure for DataFusion table providers"
 
 [dependencies]
 arrow = { workspace = true, features = ["ffi"] }
+arrow-schema = { workspace = true, features = ["canonical_extension_types"] }
 async-trait = { workspace = true }
 bigdecimal = { workspace = true }
 chrono = { workspace = true }

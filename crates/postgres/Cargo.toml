@@ -10,7 +10,7 @@ description = "DataFusion postgres table provider"
 [dependencies]
 arrow = { workspace = true }
 arrow-json = { workspace = true }
-arrow-schema = { workspace = true }
+arrow-schema = { workspace = true, features = ["canonical_extension_types"] }
 async-trait = { workspace = true }
 bb8 = { workspace = true }
 bb8-postgres = "0.9"
