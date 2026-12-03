@@ -58,7 +58,7 @@ mysql_async = { version = "0.37", features = [
 ] }
 oracle = { workspace = true }
 tiberius = { version = "0.13", default-features = false, features = ["tds73", "rustls"] }
-prost = { version = "=0.14.4" }
+prost = { version = "=0.14.6" }
 rand = { workspace = true }
 reqwest = { workspace = true }
 scylla = "1.9"
