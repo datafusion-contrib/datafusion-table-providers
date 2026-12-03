@@ -28,7 +28,7 @@ fn maybe_db_source_err(err: tokio_postgres::Error) -> Box<dyn Error + Send + Syn
 
 /// A pooled Postgres connection obtained from a [`PostgresConnectionPool`](crate::pool::PostgresConnectionPool).
 ///
-/// Dereferences to [`tokio_postgres::Client`](bb8_postgres::tokio_postgres::Client) for executing queries.
+/// Dereferences to [`tokio_postgres::Client`] for executing queries.
 // Defined here rather than in `postgrespool` to avoid a type-resolution cycle
 // between the two modules (postgrespool imports PostgresConnection, which uses
 // this alias).
