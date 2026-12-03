@@ -24,6 +24,8 @@ pub mod sql {
         pub use datafusion_table_providers_postgres::arrow_sql_gen as postgres;
         #[cfg(feature = "sqlite")]
         pub use datafusion_table_providers_sqlite::arrow_sql_gen as sqlite;
+        #[cfg(feature = "sqlserver")]
+        pub use datafusion_table_providers_sqlserver::arrow_sql_gen as sqlserver;
     }
 
     pub mod sql_provider_datafusion {
@@ -55,6 +57,8 @@ pub mod sql {
         pub use datafusion_table_providers_postgres::pool as postgrespool;
         #[cfg(feature = "sqlite")]
         pub use datafusion_table_providers_sqlite::pool as sqlitepool;
+        #[cfg(feature = "sqlserver")]
+        pub use datafusion_table_providers_sqlserver::pool as sqlserverpool;
 
         pub mod dbconnection {
             pub use datafusion_table_providers_common::sql::db_connection_pool::dbconnection::*;
@@ -77,6 +81,8 @@ pub mod sql {
             pub use datafusion_table_providers_postgres::conn as postgresconn;
             #[cfg(feature = "sqlite")]
             pub use datafusion_table_providers_sqlite::conn as sqliteconn;
+            #[cfg(feature = "sqlserver")]
+            pub use datafusion_table_providers_sqlserver::conn as sqlserverconn;
         }
     }
 }
@@ -103,3 +109,5 @@ pub use datafusion_table_providers_oracle as oracle;
 pub use datafusion_table_providers_postgres as postgres;
 #[cfg(feature = "sqlite")]
 pub use datafusion_table_providers_sqlite as sqlite;
+#[cfg(feature = "sqlserver")]
+pub use datafusion_table_providers_sqlserver as sqlserver;
