@@ -15,7 +15,7 @@ datafusion = { workspace = true, default-features = false, features = ["sql"] }
 datafusion-federation = { workspace = true, features = ["sql"], optional = true }
 datafusion-table-providers-common = { workspace = true }
 futures = "0.3"
-num-bigint = "0.4"
+num-bigint = "0.5"
 scylla = { version = "1.9", features = ["bigdecimal-04", "num-bigint-04"] }
 secrecy = "0.10"
 snafu = "0.9"
