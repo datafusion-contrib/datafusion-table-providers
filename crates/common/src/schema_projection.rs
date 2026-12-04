@@ -20,6 +20,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
+use arrow_schema::extension::Json;
 use datafusion::arrow::datatypes::{DataType, Field, Schema, SchemaRef};
 
 use crate::util::schema::merge_inferred_and_declared_schemas;
@@ -284,7 +285,12 @@ impl SchemaProjection {
                 .get(col.output_name.as_str())
                 .map_or(DataType::Utf8, |f| f.data_type().clone()),
         };
-        Field::new(&col.output_name, data_type, col.nullable)
+        let mut field = Field::new(&col.output_name, data_type, col.nullable);
+        if col.source == ColumnSource::JsonObject {
+            // If the underlying type is not compatible, we just skip adding the type
+            let _ = field.try_with_extension_type(Json::default());
+        }
+        field
     }
 
     /// Reshape one source row into the declared output columns: kept (declared)
@@ -374,6 +380,7 @@ impl RowShape for serde_json::Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use arrow_schema::extension::ExtensionType;
     use serde_json::json;
 
     fn field(name: &str) -> ProjectedColumn {
@@ -506,5 +513,19 @@ mod tests {
         assert_eq!(schema.field(0).data_type(), &DataType::Int64);
         assert!(!schema.field(0).is_nullable());
         assert_eq!(schema.field(2).data_type(), &DataType::Utf8);
+        assert_eq!(schema.field(1).extension_type_name(), None);
+        assert_eq!(schema.field(2).extension_type_name(), Some(Json::NAME));
+    }
+
+    #[test]
+    fn project_schema_leaves_non_text_catch_all_untagged() {
+        let p = proj(vec![ProjectedColumn {
+            output_name: "data".to_string(),
+            source: ColumnSource::JsonObject,
+            declared_type: Some(DataType::Binary),
+            nullable: true,
+        }]);
+        let schema = p.project_schema(Arc::new(Schema::empty()));
+        assert_eq!(schema.field(0).extension_type_name(), None);
     }
 }

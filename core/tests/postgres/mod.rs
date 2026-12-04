@@ -28,7 +28,7 @@ use datafusion::physical_plan::display::DisplayableExecutionPlan;
 use datafusion_table_providers_postgres::PostgresTableFactory;
 use linktime::{ctor, dtor};
 use rstest::rstest;
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -178,6 +178,7 @@ async fn test_arrow_postgres_one_way() {
     test_postgres_varchar_array_type(port).await;
     test_postgres_jsonb_type(port).await;
     test_postgres_json_type(port).await;
+    test_postgres_json_array_type(port).await;
     test_postgres_jsonb_list_struct_with_projected_schema(port).await;
     test_postgres_json_list_struct_with_projected_schema(port).await;
     test_postgres_composite_array_list_struct(port).await;
@@ -1101,6 +1102,62 @@ async fn test_postgres_json_type(port: u16) {
             serde_json::from_str(col.value(i)).expect("actual value should be valid JSON");
         assert_eq!(&actual, expected, "mismatch at row {i}");
     }
+}
+
+/// `json[]` items and plain `json` columns both carry the `arrow.json` extension, in the
+/// table schema and in the decoded batches alike.
+async fn test_postgres_json_array_type(port: u16) {
+    let create_table_stmt = "
+    CREATE TABLE json_array_values (
+        id INT PRIMARY KEY,
+        doc JSON,
+        docs JSON[]
+    );";
+
+    let insert_table_stmt = r#"
+    INSERT INTO json_array_values (id, doc, docs) VALUES
+    (1, '{"a": 1}', ARRAY['{"b": 2}', '[3]']::JSON[]),
+    (2, NULL, NULL);
+    "#;
+
+    let batches = query_postgres_one_way(
+        port,
+        "json_array_values",
+        create_table_stmt,
+        insert_table_stmt,
+        None,
+        UnsupportedTypeAction::Error,
+        Some("SELECT doc, docs FROM json_array_values ORDER BY id"),
+    )
+    .await;
+    assert_eq!(batches.len(), 1);
+    let batch = &batches[0];
+
+    assert_eq!(
+        batch.schema().field(0).extension_type_name(),
+        Some("arrow.json")
+    );
+    let DataType::List(item_field) = batch.schema().field(1).data_type().clone() else {
+        panic!("json[] should map to a list");
+    };
+    assert_eq!(item_field.extension_type_name(), Some("arrow.json"));
+
+    let docs = batch
+        .column(1)
+        .as_any()
+        .downcast_ref::<ListArray>()
+        .expect("column should be ListArray");
+    assert!(docs.is_null(1));
+    let items = docs.value(0);
+    let items = items
+        .as_any()
+        .downcast_ref::<StringArray>()
+        .expect("items should be StringArray");
+    let items: Vec<Value> = items
+        .iter()
+        .map(|v| serde_json::from_str(v.expect("item should not be null")).unwrap())
+        .collect();
+    assert_eq!(items, vec![json!({"b": 2}), json!([3])]);
 }
 
 async fn test_postgres_json_list_struct_projected(port: u16, sql_type: &str) {
