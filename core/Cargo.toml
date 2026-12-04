@@ -33,7 +33,7 @@ arrow-flight = { workspace = true }
 arrow-json = { workspace = true }
 arrow-schema = { workspace = true }
 async-trait = { workspace = true }
-bollard = "=0.21.1"
+bollard = "=0.22.0"
 chrono = { workspace = true }
 clickhouse = { workspace = true }
 datafusion = { workspace = true, default-features = false, features = ["parquet", "sql"] }
