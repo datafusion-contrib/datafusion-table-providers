@@ -277,9 +277,13 @@ jobs:
       - uses: actions/checkout@v7
 
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
 
       - name: Cache Rust dependencies
         uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: python
 
       - uses: astral-sh/setup-uv@v7
         with:
@@ -297,6 +301,12 @@ jobs:
           sudo tar -xzf /tmp/roapi.tar.gz -C /usr/local/bin roapi
           sudo chmod +x /usr/local/bin/roapi
           roapi --help >/dev/null
+
+      - name: Check Rust formatting and lints
+        working-directory: python
+        run: |
+          cargo fmt -- --check
+          cargo clippy --all-features -- -D warnings
 
       - name: Build Python package and run tests
         working-directory: python

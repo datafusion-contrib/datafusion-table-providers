@@ -35,7 +35,7 @@ profile = "black"
 [tool.maturin]
 python-source = "python"
 module-name = "datafusion_table_providers._internal"
-include = [{ path = "../Cargo.lock", format = "sdist" }]
+include = [{ path = "Cargo.lock", format = "sdist" }]
 exclude = [".github/**", "ci/**", ".asf.yaml"]
 # Require Cargo.lock is up to date
 locked = true
