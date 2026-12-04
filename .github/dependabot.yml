@@ -11,7 +11,7 @@ updates:
       interval: 'weekly'
 
   - package-ecosystem: 'cargo' # See documentation for possible values
-    directory: '/' # Location of package manifests
+    directories: ['/', '/python'] # Location of package manifests
     schedule:
       interval: 'weekly'
     ignore:
