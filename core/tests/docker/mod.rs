@@ -48,9 +48,10 @@ pub async fn remove(docker: &Docker, name: &str) -> Result<(), anyhow::Error> {
 }
 
 pub async fn stop(docker: &Docker, name: &str) -> Result<(), anyhow::Error> {
-    Ok(docker
+    docker
         .stop_container(name, Option::<StopContainerOptions>::None)
-        .await?)
+        .await?;
+    Ok(())
 }
 
 pub struct ContainerRunnerBuilder<'a> {
