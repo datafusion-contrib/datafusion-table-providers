@@ -149,10 +149,7 @@ jobs:
 
           lock = pathlib.Path("Cargo.lock")
           lock_text = lock.read_text()
-          for name in (
-              *workspace_crate_names,
-              "datafusion-table-providers-python",
-          ):
+          for name in workspace_crate_names:
               pattern = (
                   rf'(?m)(^\[\[package\]\]\nname = "{re.escape(name)}"\nversion = ")[^"]+(")'
               )

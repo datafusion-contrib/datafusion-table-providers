@@ -1,11 +1,11 @@
 [package]
 name = "datafusion-table-providers-python"
-version = { workspace = true }
-readme = { workspace = true }
-edition = { workspace = true }
-repository = { workspace = true }
-license = { workspace = true }
-description = { workspace = true }
+version = "0.1.0"
+readme = "../README.md"
+edition = "2021"
+repository = "https://github.com/datafusion-contrib/datafusion-table-providers"
+license = "Apache-2.0"
+description = "Extend the capabilities of DataFusion to support additional data sources via implementations of the `TableProvider` trait."
 publish = false
 
 [lib]
@@ -13,15 +13,20 @@ name = "datafusion_table_providers"
 crate-type = ["cdylib"]
 doc = false
 
+# This crate is outside the Cargo workspace and builds against released crates, because
+# the DataFusion version must match the one of the `datafusion` Python package (datafusion-python).
 [dependencies]
-arrow-flight = { workspace = true, optional = true }
-datafusion = { workspace = true }
-datafusion-ffi = { workspace = true }
-datafusion-table-providers = { workspace = true }
-duckdb = { workspace = true, optional = true }
+arrow-flight = { version = "59.2", features = [
+    "flight-sql-experimental",
+    "tls-ring",
+], optional = true }
+datafusion = { version = "55.2", default-features = false }
+datafusion-ffi = { version = "55.2" }
+datafusion-table-providers = { version = "0.15.1" }
+duckdb = { version = ">=1.20000.1, <1.20100.0", optional = true }
 
 pyo3 = { version = "0.30" }
-tokio = { workspace = true, features = [
+tokio = { version = "1", features = [
     "macros",
     "rt",
     "rt-multi-thread",
