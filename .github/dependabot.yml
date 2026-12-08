@@ -17,3 +17,7 @@ updates:
     ignore:
       - dependency-name: 'datafusion*'
       - dependency-name: 'arrow*'
+    groups:
+      # Patch only: Dependabot counts a 0.x minor bump (0.28 -> 0.29) as minor, but Cargo treats it as breaking.
+      cargo-patch:
+        update-types: ['patch']
