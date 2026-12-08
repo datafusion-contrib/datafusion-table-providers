@@ -190,6 +190,8 @@ Schema {
             data_type: Utf8,
             nullable: true,
             metadata: {
+                "ARROW:extension:metadata": "",
+                "ARROW:extension:name": "arrow.json",
                 "source_type": "json",
             },
         },

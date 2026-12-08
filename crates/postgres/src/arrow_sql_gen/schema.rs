@@ -1,5 +1,6 @@
 use arrow::datatypes::{DataType, Field, Fields, IntervalUnit, TimeUnit};
 use arrow::error::ArrowError;
+use arrow_schema::extension::Json;
 use serde_json::json;
 use serde_json::Value;
 use std::sync::Arc;
@@ -196,9 +197,25 @@ fn parse_array_type(
         pg_data_type_to_arrow_type(element_type, context, variant)?
     };
 
-    Ok(DataType::List(Arc::new(Field::new(
-        "item", inner_type, true,
-    ))))
+    let inner = add_extension_type(Field::new_list_field(inner_type, true), element_type);
+    Ok(DataType::List(Arc::new(inner)))
+}
+
+/// Tags `field` with the canonical Arrow extension type matching the Postgres type `pg_type`,
+/// if any.
+pub(crate) fn add_extension_type(field: Field, pg_type: &str) -> Field {
+    if matches!(pg_type, "json" | "jsonb") {
+        with_json_extension(field)
+    } else {
+        field
+    }
+}
+
+/// Tags `field` with the canonical `arrow.json` extension type, for a field holding JSON text.
+pub(crate) fn with_json_extension(mut field: Field) -> Field {
+    // Fails, leaving the field untagged, only if its data type cannot hold JSON text.
+    let _ = field.try_with_extension_type(Json::default());
+    field
 }
 
 fn parse_composite_type(
@@ -298,6 +315,7 @@ fn parse_numeric_type(pg_type: &str) -> Result<(u8, i8), ArrowError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use arrow_schema::extension::ExtensionType;
 
     #[test]
     fn test_pg_data_type_to_arrow_type() {
@@ -656,6 +674,21 @@ mod tests {
 
         let invalid_array = context.clone().with_type_details(json!({"type": "array"}));
         assert!(parse_array_type(&invalid_array, None).is_err());
+    }
+
+    #[test]
+    fn test_parse_json_array_type_tags_items() {
+        let json_array = ParseContext::new().with_type_details(json!({
+            "type": "array",
+            "element_type": "json",
+        }));
+        let DataType::List(item) =
+            parse_array_type(&json_array, None).expect("Failed to parse json array")
+        else {
+            panic!("json[] should map to a list");
+        };
+        assert_eq!(item.data_type(), &DataType::Utf8);
+        assert_eq!(item.extension_type_name(), Some(Json::NAME));
     }
 
     #[test]
