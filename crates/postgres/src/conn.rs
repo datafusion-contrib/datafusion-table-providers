@@ -97,6 +97,8 @@ domain_base AS (
     SELECT
         db.orig_oid,
         b.oid AS base_oid,
+        -- Parameterized types (e.g. numeric(10, 2), varchar(N)) are not standalone pg_type entries;
+        -- their size/attributes (typmod) are stored on the type that declared them (the last domain entry in the branch).
         CASE
             WHEN b.typtype = 'd' THEN b.typtypmod
             ELSE db.base_typmod
