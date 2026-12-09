@@ -4,11 +4,7 @@
 //!
 //! This is used as a fallback if the `datafusion-federation` optimizer is not enabled.
 
-use crate::sql::db_connection_pool::{
-    self,
-    dbconnection::{get_schema, query_arrow},
-    DbConnectionPool,
-};
+use crate::sql::db_connection_pool::{self, dbconnection::DbConnectionExt, DbConnectionPool};
 use async_trait::async_trait;
 use datafusion::common::tree_node::TreeNodeRecursion;
 use datafusion::physical_expr::PhysicalExpr;
@@ -28,6 +24,7 @@ use std::{
 };
 
 use datafusion::{
+    arrow::array::{RecordBatch, RecordBatchOptions},
     arrow::datatypes::{DataType, Field, Schema, SchemaRef},
     common::Constraints,
     common::TableReference,
@@ -104,7 +101,8 @@ impl<T, P> SqlTable<T, P> {
             .await
             .context(UnableToGetConnectionFromPoolSnafu)?;
 
-        let schema = get_schema(conn, &table_reference)
+        let schema = conn
+            .get_schema(&table_reference)
             .await
             .context(UnableToGetSchemaSnafu)?;
 
@@ -287,10 +285,9 @@ pub fn project_schema_safe(
     let schema = match projection {
         Some(columns) => {
             if columns.is_empty() {
-                // If the projection is Some([]) then it gets unparsed as `SELECT 1`, so return a schema with a single Int64 column.
-                //
-                // See: <https://github.com/apache/datafusion/blob/83ce79c39412a4f150167d00e40ea05948c4870f/datafusion/sql/src/unparser/plan.rs#L998>
-                Arc::clone(&ONE_COLUMN_SCHEMA)
+                // Return an empty 0-field schema so ExecutionPlan::schema() matches DataFusion's
+                // logical TableScan projection; `get_stream` decodes `SELECT 1` internally.
+                Arc::new(Schema::empty())
             } else {
                 Arc::new(schema.project(columns)?)
             }
@@ -721,7 +718,24 @@ pub async fn get_stream<T: 'static, P: 'static>(
 ) -> DataFusionResult<SendableRecordBatchStream> {
     let conn = pool.connect().await.map_err(to_execution_error)?;
 
-    query_arrow(conn, sql, Some(projected_schema))
+    if projected_schema.fields().is_empty() {
+        let stream = conn
+            .query_arrow(sql, Some(Arc::clone(&ONE_COLUMN_SCHEMA)))
+            .await
+            .map_err(to_execution_error)?;
+        let empty_schema = Arc::clone(&projected_schema);
+        let mapped = stream.map_ok(move |batch| {
+            let opts = RecordBatchOptions::new().with_row_count(Some(batch.num_rows()));
+            RecordBatch::try_new_with_options(Arc::clone(&empty_schema), vec![], &opts)
+                .unwrap_or_else(|_| RecordBatch::new_empty(Arc::clone(&empty_schema)))
+        });
+        return Ok(Box::pin(RecordBatchStreamAdapter::new(
+            projected_schema,
+            mapped,
+        )));
+    }
+
+    conn.query_arrow(sql, Some(projected_schema))
         .await
         .map_err(to_execution_error)
 }
