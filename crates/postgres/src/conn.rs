@@ -115,10 +115,7 @@ SELECT
     -- if it’s a user-defined enum or composite type then output that specific string
     WHEN eff.typtype = 'e' THEN 'enum'
     WHEN eff.typtype = 'c' THEN 'composite'
-    WHEN db.base_oid IS NOT NULL THEN pg_catalog.format_type(
-        eff.oid,
-        CASE WHEN a.atttypmod <> -1 THEN a.atttypmod ELSE db.base_typmod END
-    )
+    WHEN db.base_oid IS NOT NULL THEN pg_catalog.format_type(eff.oid, db.base_typmod)
     ELSE pg_catalog.format_type(a.atttypid, a.atttypmod)
     END AS data_type,
     -- The type as Postgres itself names it, uncategorized: the branches above replace
