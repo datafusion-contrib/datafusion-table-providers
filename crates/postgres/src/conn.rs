@@ -99,7 +99,7 @@ domain_base AS (
         b.oid AS base_oid,
         CASE
             WHEN b.typtype = 'd' THEN b.typtypmod
-            ELSE COALESCE(NULLIF(db.base_typmod, -1), b.typtypmod)
+            ELSE db.base_typmod
         END AS base_typmod,
         b.typtype AS base_typtype
     FROM domain_base db
