@@ -302,6 +302,24 @@ macro_rules! append_composite_fields_to_struct {
     }};
 }
 
+fn build_projected_field(
+    column_name: &str,
+    data_type: DataType,
+    projected_schema: &Option<SchemaRef>,
+) -> Field {
+    let projected_field = projected_schema
+        .as_ref()
+        .and_then(|schema| schema.field_with_name(column_name).ok());
+
+    let nullable = projected_field.map(Field::is_nullable).unwrap_or(true);
+
+    let mut field = Field::new(column_name, data_type, nullable);
+    if let Some(pf) = projected_field {
+        field = field.with_metadata(pf.metadata().clone());
+    }
+    field
+}
+
 /// Converts Postgres `Row`s to an Arrow `RecordBatch`. Assumes that all rows have the same schema and
 /// sets the schema based on the first row.
 ///
@@ -321,7 +339,7 @@ pub fn rows_to_arrow(rows: &[Row], projected_schema: &Option<SchemaRef>) -> Resu
         let row = &rows[0];
         for column in row.columns() {
             let column_name = column.name();
-            let column_type = column.type_();
+            let column_type = unwrap_domain_type(column.type_());
             let projected_json_complex_field =
                 projected_json_complex_field(projected_schema, column_name, column_type);
 
@@ -359,26 +377,17 @@ pub fn rows_to_arrow(rows: &[Row], projected_schema: &Option<SchemaRef>) -> Resu
                 map_column_type_to_data_type(column_type, column_name)?
             };
 
-            let projected_field = projected_schema
-                .as_ref()
-                .and_then(|schema| schema.field_with_name(column_name).ok());
-
-            let nullable = projected_field
-                .map(|field| field.is_nullable())
-                .unwrap_or(true);
-
             if projected_json_complex_field.is_some() {
                 // Collect the JSON text in a temporary Utf8 builder and decode it into
                 // the projected complex Arrow type after row collection.
                 data_type = Some(DataType::Utf8);
             }
 
-            match &data_type {
-                Some(data_type) => {
-                    arrow_fields.push(Some(Field::new(column_name, data_type.clone(), nullable)));
-                }
-                None => arrow_fields.push(None),
-            }
+            arrow_fields.push(
+                data_type
+                    .as_ref()
+                    .map(|dt| build_projected_field(column_name, dt.clone(), projected_schema)),
+            );
             postgres_numeric_scales.push(numeric_scale);
             arrow_columns_builders
                 .push(map_data_type_to_array_builder_optional(data_type.as_ref()));
@@ -1376,6 +1385,7 @@ fn map_column_type_to_data_type(column_type: &Type, field_name: &str) -> Result<
                     "item", element, true,
                 )))))
             }
+            Kind::Domain(ref inner) => map_column_type_to_data_type(inner, field_name),
             _ => UnsupportedDataTypeSnafu {
                 data_type: column_type.to_string(),
                 field_name: field_name.to_string(),
@@ -1383,6 +1393,14 @@ fn map_column_type_to_data_type(column_type: &Type, field_name: &str) -> Result<
             .fail(),
         },
     }
+}
+
+/// Recursively unwraps PostgreSQL `DOMAIN` types to their underlying leaf `Type`.
+fn unwrap_domain_type(mut ty: &Type) -> &Type {
+    while let Kind::Domain(inner) = ty.kind() {
+        ty = inner;
+    }
+    ty
 }
 
 pub(crate) fn map_data_type_to_column_type_postgres(
@@ -2304,5 +2322,55 @@ mod tests {
             projected_json_complex_field(&projected_schema, "no_such_column", &Type::JSONB)
                 .is_none()
         );
+    }
+
+    #[test]
+    fn test_domain_type_unwrapping() {
+        let domain_int = Type::new(
+            "year".to_string(),
+            999_001,
+            Kind::Domain(Type::INT4),
+            "public".to_string(),
+        );
+        let nested_domain_text = Type::new(
+            "non_empty_email".to_string(),
+            999_002,
+            Kind::Domain(Type::new(
+                "email".to_string(),
+                999_003,
+                Kind::Domain(Type::TEXT),
+                "public".to_string(),
+            )),
+            "public".to_string(),
+        );
+
+        assert_eq!(*unwrap_domain_type(&domain_int), Type::INT4);
+        assert_eq!(*unwrap_domain_type(&nested_domain_text), Type::TEXT);
+        assert_eq!(
+            map_column_type_to_data_type(&domain_int, "release_year").expect("domain int"),
+            Some(DataType::Int32)
+        );
+        assert_eq!(
+            map_column_type_to_data_type(&nested_domain_text, "email").expect("nested domain text"),
+            Some(DataType::Utf8)
+        );
+    }
+
+    #[test]
+    fn test_build_projected_field_preserves_nullability_and_metadata() {
+        let mut metadata = std::collections::HashMap::new();
+        metadata.insert("source_type".to_string(), "year".to_string());
+        let projected_field =
+            Field::new("release_year", DataType::Int32, false).with_metadata(metadata.clone());
+        let projected_schema = Some(Arc::new(Schema::new(vec![projected_field])));
+
+        let built = build_projected_field("release_year", DataType::Int32, &projected_schema);
+        assert!(!built.is_nullable());
+        assert_eq!(built.metadata(), &metadata);
+
+        // Missing column falls back to nullable=true and empty metadata.
+        let unprojected = build_projected_field("other_col", DataType::Utf8, &projected_schema);
+        assert!(unprojected.is_nullable());
+        assert!(unprojected.metadata().is_empty());
     }
 }

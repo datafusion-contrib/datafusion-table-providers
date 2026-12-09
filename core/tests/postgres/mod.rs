@@ -21,7 +21,7 @@ use datafusion_table_providers::sql::db_connection_pool::postgrespool::PostgresC
 use datafusion_table_providers::{
     postgres::{DynPostgresConnectionPool, PostgresTableProviderFactory},
     sql::{db_connection_pool::dbconnection::AsyncDbConnection, sql_provider_datafusion::SqlTable},
-    UnsupportedTypeAction,
+    UnsupportedTypeAction, SOURCE_TYPE_METADATA_KEY,
 };
 
 use datafusion::physical_plan::display::DisplayableExecutionPlan;
@@ -856,7 +856,21 @@ async fn test_postgres_enum_type(port: u16) {
     INSERT INTO person_mood (mood_status) VALUES ('happy'), ('sad'), ('neutral');
     ";
 
-    let (expected_record, _) = get_arrow_dictionary_array_record_batch();
+    let (base_record, _) = get_arrow_dictionary_array_record_batch();
+    let mood_field =
+        base_record
+            .schema()
+            .field(0)
+            .clone()
+            .with_metadata(std::collections::HashMap::from([(
+                SOURCE_TYPE_METADATA_KEY.to_string(),
+                "mood".to_string(),
+            )]));
+    let expected_record = RecordBatch::try_new(
+        std::sync::Arc::new(Schema::new(vec![mood_field])),
+        base_record.columns().to_vec(),
+    )
+    .expect("valid expected record with source_type metadata");
 
     arrow_postgres_one_way(
         port,
@@ -885,9 +899,14 @@ async fn test_postgres_numeric_type(port: u16) {
 (1.0917217805754313, 52.9533333333333333);
     ";
 
+    let numeric_meta = std::collections::HashMap::from([(
+        SOURCE_TYPE_METADATA_KEY.to_string(),
+        "numeric".to_string(),
+    )]);
     let schema = Arc::new(Schema::new(vec![
-        Field::new("first_column", DataType::Decimal128(38, 20), true),
-        Field::new("second_column", DataType::Decimal128(38, 20), true),
+        Field::new("first_column", DataType::Decimal128(38, 20), true)
+            .with_metadata(numeric_meta.clone()),
+        Field::new("second_column", DataType::Decimal128(38, 20), true).with_metadata(numeric_meta),
     ]));
 
     let expected_record = RecordBatch::try_new(
@@ -950,7 +969,11 @@ async fn test_postgres_numeric_array_type(port: u16) {
             true,
         ))),
         true,
-    )]));
+    )
+    .with_metadata(std::collections::HashMap::from([(
+        SOURCE_TYPE_METADATA_KEY.to_string(),
+        "numeric[]".to_string(),
+    )]))]));
 
     let mut numeric_array_builder = ListBuilder::new(
         Decimal128Builder::new()
