@@ -165,117 +165,114 @@ pub trait DbConnection<T, P>: Send {
     }
 }
 
-pub async fn get_tables<T: 'static, P: 'static>(
-    conn: Box<dyn DbConnection<T, P>>,
-    schema: &str,
-) -> Result<Vec<String>, Error> {
-    if conn.as_sync().is_some() {
-        let schema = schema.to_string();
-        let offload = async move || -> Result<Vec<String>, Error> {
-            tokio::task::spawn_blocking(move || {
-                conn.as_sync()
-                    .expect("as_sync() returned Some above")
-                    .tables(&schema)
-            })
-            .await
-            .map_err(|e| Error::UnableToGetTables {
-                source: Box::new(e),
-            })?
-        };
-        run_async_with_tokio(offload).await
-    } else if let Some(conn) = conn.as_async() {
-        conn.tables(schema).await
-    } else {
-        Err(Error::UnableToDowncastConnection {})
-    }
+/// Non-overridable async dispatch helpers for [`Box<dyn DbConnection<T, P>>`].
+#[async_trait::async_trait]
+pub trait DbConnectionExt<T: 'static, P: 'static> {
+    /// Returns the table names in `schema`.
+    async fn get_tables(self, schema: &str) -> Result<Vec<String>, Error>;
+
+    /// Returns the schema names in the database.
+    async fn get_schemas(self) -> Result<Vec<String>, Error>;
+
+    /// Returns the Arrow schema for `table_reference`.
+    async fn get_schema(
+        self,
+        table_reference: &datafusion::common::TableReference,
+    ) -> Result<Arc<datafusion::arrow::datatypes::Schema>, Error>;
+
+    /// Executes `sql` and returns a stream of Arrow `RecordBatch`es.
+    async fn query_arrow(
+        self,
+        sql: String,
+        projected_schema: Option<SchemaRef>,
+    ) -> Result<SendableRecordBatchStream, Error>;
 }
 
-/// Get the schemas for the database.
-///
-/// # Errors
-///
-/// Returns an error if the schemas cannot be retrieved.
-pub async fn get_schemas<T: 'static, P: 'static>(
-    conn: Box<dyn DbConnection<T, P>>,
-) -> Result<Vec<String>, Error> {
-    if conn.as_sync().is_some() {
-        let offload = async move || -> Result<Vec<String>, Error> {
-            tokio::task::spawn_blocking(move || {
-                conn.as_sync()
-                    .expect("as_sync() returned Some above")
-                    .schemas()
-            })
-            .await
-            .map_err(|e| Error::UnableToGetSchemas {
-                source: Box::new(e),
-            })?
-        };
-        run_async_with_tokio(offload).await
-    } else if let Some(conn) = conn.as_async() {
-        conn.schemas().await
-    } else {
-        Err(Error::UnableToDowncastConnection {})
+#[async_trait::async_trait]
+impl<T: 'static, P: 'static> DbConnectionExt<T, P> for Box<dyn DbConnection<T, P>> {
+    async fn get_tables(self, schema: &str) -> Result<Vec<String>, Error> {
+        if self.as_sync().is_some() {
+            let schema = schema.to_string();
+            let offload = async move || -> Result<Vec<String>, Error> {
+                tokio::task::spawn_blocking(move || {
+                    self.as_sync()
+                        .expect("as_sync() returned Some above")
+                        .tables(&schema)
+                })
+                .await
+                .map_err(|e| Error::UnableToGetTables {
+                    source: Box::new(e),
+                })?
+            };
+            run_async_with_tokio(offload).await
+        } else if let Some(conn) = self.as_async() {
+            conn.tables(schema).await
+        } else {
+            Err(Error::UnableToDowncastConnection {})
+        }
     }
-}
 
-/// Get the schema for a table reference.
-///
-/// # Arguments
-///
-/// * `conn` - The database connection.
-/// * `table_reference` - The table reference.
-///
-/// # Errors
-///
-/// Returns an error if the schema cannot be retrieved.
-pub async fn get_schema<T: 'static, P: 'static>(
-    conn: Box<dyn DbConnection<T, P>>,
-    table_reference: &datafusion::common::TableReference,
-) -> Result<Arc<datafusion::arrow::datatypes::Schema>, Error> {
-    if conn.as_sync().is_some() {
-        let table_reference = table_reference.clone();
-        let offload = async move || -> Result<Arc<datafusion::arrow::datatypes::Schema>, Error> {
-            tokio::task::spawn_blocking(move || {
-                conn.as_sync()
-                    .expect("as_sync() returned Some above")
-                    .get_schema(&table_reference)
-            })
-            .await
-            .map_err(|e| Error::UnableToGetSchema {
-                source: Box::new(e),
-            })?
-        };
-        run_async_with_tokio(offload).await
-    } else if let Some(conn) = conn.as_async() {
-        conn.get_schema(table_reference).await
-    } else {
-        Err(Error::UnableToDowncastConnection {})
+    async fn get_schemas(self) -> Result<Vec<String>, Error> {
+        if self.as_sync().is_some() {
+            let offload = async move || -> Result<Vec<String>, Error> {
+                tokio::task::spawn_blocking(move || {
+                    self.as_sync()
+                        .expect("as_sync() returned Some above")
+                        .schemas()
+                })
+                .await
+                .map_err(|e| Error::UnableToGetSchemas {
+                    source: Box::new(e),
+                })?
+            };
+            run_async_with_tokio(offload).await
+        } else if let Some(conn) = self.as_async() {
+            conn.schemas().await
+        } else {
+            Err(Error::UnableToDowncastConnection {})
+        }
     }
-}
 
-/// Query the database with the given SQL statement and parameters, returning a `Result` of `SendableRecordBatchStream`.
-///
-/// # Arguments
-///
-/// * `conn` - The database connection.
-/// * `sql` - The SQL statement.
-///
-/// # Errors
-///
-/// Returns an error if the query fails.
-pub async fn query_arrow<T, P>(
-    conn: Box<dyn DbConnection<T, P>>,
-    sql: String,
-    projected_schema: Option<SchemaRef>,
-) -> Result<SendableRecordBatchStream, Error> {
-    if let Some(conn) = conn.as_sync() {
-        conn.query_arrow(&sql, &[], projected_schema)
-            .context(UnableToQueryArrowSnafu {})
-    } else if let Some(conn) = conn.as_async() {
-        conn.query_arrow(&sql, &[], projected_schema)
-            .await
-            .context(UnableToQueryArrowSnafu {})
-    } else {
-        Err(Error::UnableToDowncastConnection {})
+    async fn get_schema(
+        self,
+        table_reference: &datafusion::common::TableReference,
+    ) -> Result<Arc<datafusion::arrow::datatypes::Schema>, Error> {
+        if self.as_sync().is_some() {
+            let table_reference = table_reference.clone();
+            let offload =
+                async move || -> Result<Arc<datafusion::arrow::datatypes::Schema>, Error> {
+                    tokio::task::spawn_blocking(move || {
+                        self.as_sync()
+                            .expect("as_sync() returned Some above")
+                            .get_schema(&table_reference)
+                    })
+                    .await
+                    .map_err(|e| Error::UnableToGetSchema {
+                        source: Box::new(e),
+                    })?
+                };
+            run_async_with_tokio(offload).await
+        } else if let Some(conn) = self.as_async() {
+            conn.get_schema(table_reference).await
+        } else {
+            Err(Error::UnableToDowncastConnection {})
+        }
+    }
+
+    async fn query_arrow(
+        self,
+        sql: String,
+        projected_schema: Option<SchemaRef>,
+    ) -> Result<SendableRecordBatchStream, Error> {
+        if let Some(conn) = self.as_sync() {
+            conn.query_arrow(&sql, &[], projected_schema)
+                .context(UnableToQueryArrowSnafu {})
+        } else if let Some(conn) = self.as_async() {
+            conn.query_arrow(&sql, &[], projected_schema)
+                .await
+                .context(UnableToQueryArrowSnafu {})
+        } else {
+            Err(Error::UnableToDowncastConnection {})
+        }
     }
 }

@@ -7,7 +7,7 @@ use datafusion_federation::sql::{
 };
 use datafusion_federation::{FederatedTableProviderAdaptor, FederatedTableSource};
 use datafusion_table_providers_common::sql::db_connection_pool::dbconnection::{
-    get_schema, Error as DbError,
+    DbConnectionExt, Error as DbError,
 };
 use datafusion_table_providers_common::sql::db_connection_pool::{DbConnectionPool, JoinPushDown};
 use datafusion_table_providers_common::sql::sql_provider_datafusion::{
@@ -95,13 +95,14 @@ impl SQLExecutor for OracleTable {
     }
 
     async fn get_table_schema(&self, table_name: &str) -> DataFusionResult<SchemaRef> {
-        get_schema(
-            self.base_table.clone_pool().connect().await?,
-            &TableReference::from(table_name),
-        )
-        .await
-        .boxed()
-        .map_err(|e| DbError::UnableToGetSchema { source: e })
-        .map_err(to_execution_error)
+        self.base_table
+            .clone_pool()
+            .connect()
+            .await?
+            .get_schema(&TableReference::from(table_name))
+            .await
+            .boxed()
+            .map_err(|e| DbError::UnableToGetSchema { source: e })
+            .map_err(to_execution_error)
     }
 }

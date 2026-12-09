@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use crate::sql::db_connection_pool::dbconnection::{get_schemas, get_tables};
+use crate::sql::db_connection_pool::dbconnection::DbConnectionExt;
 use crate::sql::db_connection_pool::DbConnectionPool;
 use crate::sql::sql_provider_datafusion::SqlTable;
 use async_trait::async_trait;
@@ -23,7 +23,7 @@ impl DatabaseCatalogProvider {
     pub async fn try_new<T: 'static, P: 'static>(pool: Pool<T, P>) -> Result<Self> {
         let conn = pool.connect().await?;
 
-        let schemas = get_schemas(conn).await?;
+        let schemas = conn.get_schemas().await?;
         let schema_map = DashMap::new();
 
         for schema in schemas {
@@ -62,7 +62,7 @@ impl<T, P> std::fmt::Debug for DatabaseSchemaProvider<T, P> {
 impl<T: 'static, P: 'static> DatabaseSchemaProvider<T, P> {
     pub async fn try_new(name: String, pool: Pool<T, P>) -> Result<Self> {
         let conn = pool.connect().await?;
-        let tables = get_tables(conn, &name).await?;
+        let tables = conn.get_tables(&name).await?;
 
         Ok(Self { name, tables, pool })
     }
