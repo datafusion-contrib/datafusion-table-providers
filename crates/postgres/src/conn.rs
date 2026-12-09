@@ -84,6 +84,7 @@ FROM pg_type t
 JOIN pg_namespace n ON t.typnamespace = n.oid
 WHERE n.nspname = $1
 ),
+-- Builds the recursive resolution tree of domain types (typtype = 'd') down to their leaf base types.
 domain_base AS (
     SELECT
         t.oid AS orig_oid,
