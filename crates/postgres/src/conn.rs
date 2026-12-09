@@ -105,30 +105,18 @@ domain_base AS (
     JOIN pg_type cur ON cur.oid = db.base_oid
     JOIN pg_type b ON b.oid = cur.typbasetype
     WHERE db.base_typtype = 'd'
-),
-resolved_domain AS (
-    SELECT
-        db.orig_oid,
-        bt.oid AS base_oid,
-        bt.typname AS base_typname,
-        bt.typtype AS base_typtype,
-        bt.typcategory AS base_typcategory,
-        db.base_typmod
-    FROM domain_base db
-    JOIN pg_type bt ON bt.oid = db.base_oid
-    WHERE db.base_typtype <> 'd'
 )
 SELECT
     a.attname AS column_name,
     CASE
     -- when an array type is encountered, label as 'array'
-    WHEN COALESCE(rd.base_typcategory, t.typcategory) = 'A' THEN 'array'
+    WHEN eff.typcategory = 'A' THEN 'array'
     -- if it’s a user-defined enum or composite type then output that specific string
-    WHEN COALESCE(rd.base_typtype, t.typtype) = 'e' THEN 'enum'
-    WHEN COALESCE(rd.base_typtype, t.typtype) = 'c' THEN 'composite'
-    WHEN rd.base_oid IS NOT NULL THEN pg_catalog.format_type(
-        rd.base_oid,
-        CASE WHEN a.atttypmod <> -1 THEN a.atttypmod ELSE rd.base_typmod END
+    WHEN eff.typtype = 'e' THEN 'enum'
+    WHEN eff.typtype = 'c' THEN 'composite'
+    WHEN db.base_oid IS NOT NULL THEN pg_catalog.format_type(
+        eff.oid,
+        CASE WHEN a.atttypmod <> -1 THEN a.atttypmod ELSE db.base_typmod END
     )
     ELSE pg_catalog.format_type(a.atttypid, a.atttypmod)
     END AS data_type,
@@ -138,14 +126,14 @@ SELECT
     pg_catalog.format_type(a.atttypid, a.atttypmod) AS source_type,
     CASE WHEN a.attnotnull THEN 'NO' ELSE 'YES' END AS is_nullable,
     CASE
-    WHEN COALESCE(rd.base_typcategory, t.typcategory) = 'A' THEN
+    WHEN eff.typcategory = 'A' THEN
         jsonb_build_object(
         'type', 'array',
         'element_type', (
             SELECT pg_catalog.format_type(et.oid, a.atttypmod)
             FROM pg_type t2
             JOIN pg_type et ON t2.typelem = et.oid
-            WHERE t2.oid = COALESCE(rd.base_oid, a.atttypid)
+            WHERE t2.oid = eff.oid
         ),
         -- When the array element is a composite type, carry its attributes so the
         -- array can be resolved to a List<Struct>. Null for non-composite elements.
@@ -168,7 +156,7 @@ SELECT
             )
             FROM pg_type t2
             JOIN pg_type et ON t2.typelem = et.oid
-            WHERE t2.oid = COALESCE(rd.base_oid, a.atttypid)
+            WHERE t2.oid = eff.oid
             AND et.typtype = 'c'
         )
         )
@@ -177,9 +165,9 @@ SELECT
 FROM pg_class cls
 JOIN pg_namespace ns ON cls.relnamespace = ns.oid
 JOIN pg_attribute a ON a.attrelid = cls.oid
-LEFT JOIN pg_type t ON t.oid = a.atttypid
-LEFT JOIN resolved_domain rd ON rd.orig_oid = t.oid
-LEFT JOIN custom_type_details custom ON custom.typname = COALESCE(rd.base_typname, t.typname)
+LEFT JOIN domain_base db ON db.orig_oid = a.atttypid AND db.base_typtype <> 'd'
+LEFT JOIN pg_type eff ON eff.oid = COALESCE(db.base_oid, a.atttypid)
+LEFT JOIN custom_type_details custom ON custom.typname = eff.typname
 WHERE ns.nspname = $1
     AND cls.relname = $2
     AND cls.relkind IN ('r','v','m','f','p')  -- covers tables, normal views, materialized views, foreign tables, & partitioned tables
