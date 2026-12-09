@@ -321,7 +321,7 @@ pub fn rows_to_arrow(rows: &[Row], projected_schema: &Option<SchemaRef>) -> Resu
         let row = &rows[0];
         for column in row.columns() {
             let column_name = column.name();
-            let column_type = column.type_();
+            let column_type = unwrap_domain_type(column.type_());
             let projected_json_complex_field =
                 projected_json_complex_field(projected_schema, column_name, column_type);
 
@@ -1376,6 +1376,7 @@ fn map_column_type_to_data_type(column_type: &Type, field_name: &str) -> Result<
                     "item", element, true,
                 )))))
             }
+            Kind::Domain(ref inner) => map_column_type_to_data_type(inner, field_name),
             _ => UnsupportedDataTypeSnafu {
                 data_type: column_type.to_string(),
                 field_name: field_name.to_string(),
@@ -1383,6 +1384,14 @@ fn map_column_type_to_data_type(column_type: &Type, field_name: &str) -> Result<
             .fail(),
         },
     }
+}
+
+/// Recursively unwraps PostgreSQL `DOMAIN` types to their underlying leaf `Type`.
+fn unwrap_domain_type(mut ty: &Type) -> &Type {
+    while let Kind::Domain(inner) = ty.kind() {
+        ty = inner;
+    }
+    ty
 }
 
 pub(crate) fn map_data_type_to_column_type_postgres(
@@ -2303,6 +2312,38 @@ mod tests {
         assert!(
             projected_json_complex_field(&projected_schema, "no_such_column", &Type::JSONB)
                 .is_none()
+        );
+    }
+
+    #[test]
+    fn test_domain_type_unwrapping() {
+        let domain_int = Type::new(
+            "year".to_string(),
+            999_001,
+            Kind::Domain(Type::INT4),
+            "public".to_string(),
+        );
+        let nested_domain_text = Type::new(
+            "non_empty_email".to_string(),
+            999_002,
+            Kind::Domain(Type::new(
+                "email".to_string(),
+                999_003,
+                Kind::Domain(Type::TEXT),
+                "public".to_string(),
+            )),
+            "public".to_string(),
+        );
+
+        assert_eq!(*unwrap_domain_type(&domain_int), Type::INT4);
+        assert_eq!(*unwrap_domain_type(&nested_domain_text), Type::TEXT);
+        assert_eq!(
+            map_column_type_to_data_type(&domain_int, "release_year").expect("domain int"),
+            Some(DataType::Int32)
+        );
+        assert_eq!(
+            map_column_type_to_data_type(&nested_domain_text, "email").expect("nested domain text"),
+            Some(DataType::Utf8)
         );
     }
 }

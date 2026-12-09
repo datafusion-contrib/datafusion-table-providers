@@ -48,7 +48,7 @@ use datafusion_table_providers_common::sql::db_connection_pool::dbconnection::Re
 use datafusion_table_providers_common::sql::db_connection_pool::dbconnection::TableSchemas;
 
 const SCHEMA_QUERY: &str = r"
-WITH custom_type_details AS (
+WITH RECURSIVE custom_type_details AS (
 SELECT
 t.typname,
 t.typtype,
@@ -83,15 +83,53 @@ END as type_details
 FROM pg_type t
 JOIN pg_namespace n ON t.typnamespace = n.oid
 WHERE n.nspname = $1
+),
+domain_base AS (
+    SELECT
+        t.oid AS orig_oid,
+        t.oid AS base_oid,
+        t.typtypmod AS base_typmod,
+        t.typtype AS base_typtype
+    FROM pg_type t
+    WHERE t.typtype = 'd'
+    UNION ALL
+    SELECT
+        db.orig_oid,
+        b.oid AS base_oid,
+        CASE
+            WHEN b.typtype = 'd' THEN b.typtypmod
+            ELSE COALESCE(NULLIF(db.base_typmod, -1), b.typtypmod)
+        END AS base_typmod,
+        b.typtype AS base_typtype
+    FROM domain_base db
+    JOIN pg_type cur ON cur.oid = db.base_oid
+    JOIN pg_type b ON b.oid = cur.typbasetype
+    WHERE db.base_typtype = 'd'
+),
+resolved_domain AS (
+    SELECT
+        db.orig_oid,
+        bt.oid AS base_oid,
+        bt.typname AS base_typname,
+        bt.typtype AS base_typtype,
+        bt.typcategory AS base_typcategory,
+        db.base_typmod
+    FROM domain_base db
+    JOIN pg_type bt ON bt.oid = db.base_oid
+    WHERE db.base_typtype <> 'd'
 )
 SELECT
     a.attname AS column_name,
     CASE
     -- when an array type is encountered, label as 'array'
-    WHEN t.typcategory = 'A' THEN 'array'
+    WHEN COALESCE(rd.base_typcategory, t.typcategory) = 'A' THEN 'array'
     -- if it’s a user-defined enum or composite type then output that specific string
-    WHEN t.typtype = 'e' THEN 'enum'
-    WHEN t.typtype = 'c' THEN 'composite'
+    WHEN COALESCE(rd.base_typtype, t.typtype) = 'e' THEN 'enum'
+    WHEN COALESCE(rd.base_typtype, t.typtype) = 'c' THEN 'composite'
+    WHEN rd.base_oid IS NOT NULL THEN pg_catalog.format_type(
+        rd.base_oid,
+        CASE WHEN a.atttypmod <> -1 THEN a.atttypmod ELSE rd.base_typmod END
+    )
     ELSE pg_catalog.format_type(a.atttypid, a.atttypmod)
     END AS data_type,
     -- The type as Postgres itself names it, uncategorized: the branches above replace
@@ -100,14 +138,14 @@ SELECT
     pg_catalog.format_type(a.atttypid, a.atttypmod) AS source_type,
     CASE WHEN a.attnotnull THEN 'NO' ELSE 'YES' END AS is_nullable,
     CASE
-    WHEN t.typcategory = 'A' THEN
+    WHEN COALESCE(rd.base_typcategory, t.typcategory) = 'A' THEN
         jsonb_build_object(
         'type', 'array',
         'element_type', (
             SELECT pg_catalog.format_type(et.oid, a.atttypmod)
             FROM pg_type t2
             JOIN pg_type et ON t2.typelem = et.oid
-            WHERE t2.oid = a.atttypid
+            WHERE t2.oid = COALESCE(rd.base_oid, a.atttypid)
         ),
         -- When the array element is a composite type, carry its attributes so the
         -- array can be resolved to a List<Struct>. Null for non-composite elements.
@@ -130,7 +168,7 @@ SELECT
             )
             FROM pg_type t2
             JOIN pg_type et ON t2.typelem = et.oid
-            WHERE t2.oid = a.atttypid
+            WHERE t2.oid = COALESCE(rd.base_oid, a.atttypid)
             AND et.typtype = 'c'
         )
         )
@@ -140,7 +178,8 @@ FROM pg_class cls
 JOIN pg_namespace ns ON cls.relnamespace = ns.oid
 JOIN pg_attribute a ON a.attrelid = cls.oid
 LEFT JOIN pg_type t ON t.oid = a.atttypid
-LEFT JOIN custom_type_details custom ON custom.typname = t.typname
+LEFT JOIN resolved_domain rd ON rd.orig_oid = t.oid
+LEFT JOIN custom_type_details custom ON custom.typname = COALESCE(rd.base_typname, t.typname)
 WHERE ns.nspname = $1
     AND cls.relname = $2
     AND cls.relkind IN ('r','v','m','f','p')  -- covers tables, normal views, materialized views, foreign tables, & partitioned tables
