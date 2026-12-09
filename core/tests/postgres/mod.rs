@@ -21,7 +21,7 @@ use datafusion_table_providers::sql::db_connection_pool::postgrespool::PostgresC
 use datafusion_table_providers::{
     postgres::{DynPostgresConnectionPool, PostgresTableProviderFactory},
     sql::{db_connection_pool::dbconnection::AsyncDbConnection, sql_provider_datafusion::SqlTable},
-    UnsupportedTypeAction,
+    UnsupportedTypeAction, SOURCE_TYPE_METADATA_KEY,
 };
 
 use datafusion::physical_plan::display::DisplayableExecutionPlan;
@@ -856,7 +856,21 @@ async fn test_postgres_enum_type(port: u16) {
     INSERT INTO person_mood (mood_status) VALUES ('happy'), ('sad'), ('neutral');
     ";
 
-    let (expected_record, _) = get_arrow_dictionary_array_record_batch();
+    let (base_record, _) = get_arrow_dictionary_array_record_batch();
+    let mood_field =
+        base_record
+            .schema()
+            .field(0)
+            .clone()
+            .with_metadata(std::collections::HashMap::from([(
+                SOURCE_TYPE_METADATA_KEY.to_string(),
+                "mood".to_string(),
+            )]));
+    let expected_record = RecordBatch::try_new(
+        std::sync::Arc::new(Schema::new(vec![mood_field])),
+        base_record.columns().to_vec(),
+    )
+    .expect("valid expected record with source_type metadata");
 
     arrow_postgres_one_way(
         port,
