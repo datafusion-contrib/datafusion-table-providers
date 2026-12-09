@@ -899,9 +899,14 @@ async fn test_postgres_numeric_type(port: u16) {
 (1.0917217805754313, 52.9533333333333333);
     ";
 
+    let numeric_meta = std::collections::HashMap::from([(
+        SOURCE_TYPE_METADATA_KEY.to_string(),
+        "numeric".to_string(),
+    )]);
     let schema = Arc::new(Schema::new(vec![
-        Field::new("first_column", DataType::Decimal128(38, 20), true),
-        Field::new("second_column", DataType::Decimal128(38, 20), true),
+        Field::new("first_column", DataType::Decimal128(38, 20), true)
+            .with_metadata(numeric_meta.clone()),
+        Field::new("second_column", DataType::Decimal128(38, 20), true).with_metadata(numeric_meta),
     ]));
 
     let expected_record = RecordBatch::try_new(
@@ -964,7 +969,11 @@ async fn test_postgres_numeric_array_type(port: u16) {
             true,
         ))),
         true,
-    )]));
+    )
+    .with_metadata(std::collections::HashMap::from([(
+        SOURCE_TYPE_METADATA_KEY.to_string(),
+        "numeric[]".to_string(),
+    )]))]));
 
     let mut numeric_array_builder = ListBuilder::new(
         Decimal128Builder::new()
