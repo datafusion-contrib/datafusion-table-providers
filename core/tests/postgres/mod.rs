@@ -199,6 +199,7 @@ async fn test_arrow_postgres_one_way() {
     test_postgres_composite_array_list_struct(port).await;
     test_postgres_sort_limit(port).await;
     test_postgres_unconstrained_numeric_precision(port).await;
+    test_postgres_error_after_first_batch(port).await;
     test_postgres_limit_pushdown(port).await;
     test_postgres_connection_pool_with_schema(port).await;
     test_postgres_delete_from(port).await;
@@ -688,6 +689,40 @@ async fn test_postgres_unconstrained_numeric_precision(port: u16) {
         got, expected,
         "every numeric value must survive exactly, independent of row order"
     );
+}
+
+/// An error after the first batch must keep the PostgreSQL error, so callers can read its SQLSTATE.
+async fn test_postgres_error_after_first_batch(port: u16) {
+    use futures::StreamExt;
+    use std::error::Error;
+    use tokio_postgres::error::SqlState;
+
+    let pool = common::get_postgres_connection_pool(port)
+        .await
+        .expect("Postgres connection pool should be created");
+    let conn = pool.connect_direct().await.expect("connect should work");
+
+    // Rows arrive in batches of 4000, so the division by zero happens in the second batch.
+    let mut stream = conn
+        .query_arrow(
+            "SELECT 1 / (4001 - i) AS v FROM generate_series(1, 5000) AS i",
+            &[],
+            None,
+        )
+        .await
+        .expect("the first batch should succeed");
+    assert_eq!(stream.next().await.unwrap().unwrap().num_rows(), 4000);
+
+    let error = stream
+        .next()
+        .await
+        .unwrap()
+        .expect_err("the second batch should fail");
+    let postgres_error =
+        std::iter::successors(Some(&error as &(dyn Error + 'static)), |e| (*e).source())
+            .find_map(|e| e.downcast_ref::<tokio_postgres::Error>())
+            .expect("the stream error should keep the PostgreSQL error");
+    assert_eq!(postgres_error.code(), Some(&SqlState::DIVISION_BY_ZERO));
 }
 
 async fn test_postgres_sort_limit(port: u16) {

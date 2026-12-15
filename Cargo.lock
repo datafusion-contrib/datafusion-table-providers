@@ -2284,6 +2284,7 @@ dependencies = [
  "test-log",
  "tiberius",
  "tokio",
+ "tokio-postgres",
  "tokio-stream",
  "tonic",
  "tracing",
