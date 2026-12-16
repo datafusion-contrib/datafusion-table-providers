@@ -69,6 +69,7 @@ serde_json = { workspace = true }
 tempfile = { workspace = true }
 test-log = { version = "0.2", features = ["trace"] }
 tokio = { workspace = true, features = ["macros", "fs", "rt-multi-thread"] }
+tokio-postgres = "0.7"
 tokio-stream = { version = "0.1", features = ["net"] }
 tonic = { workspace = true }
 tracing = { workspace = true }
