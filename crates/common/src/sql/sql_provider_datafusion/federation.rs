@@ -1,4 +1,4 @@
-use crate::sql::db_connection_pool::{dbconnection::get_schema, JoinPushDown};
+use crate::sql::db_connection_pool::{dbconnection::DbConnectionExt, JoinPushDown};
 use async_trait::async_trait;
 use datafusion::physical_expr::PhysicalExpr;
 use datafusion_federation::sql::{
@@ -100,7 +100,7 @@ impl<T, P> SQLExecutor for SqlTable<T, P> {
 
     async fn get_table_schema(&self, table_name: &str) -> DataFusionResult<SchemaRef> {
         let conn = self.pool.connect().await.map_err(to_execution_error)?;
-        get_schema(conn, &TableReference::from(table_name))
+        conn.get_schema(&TableReference::from(table_name))
             .await
             .context(UnableToGetSchemaSnafu)
             .map_err(to_execution_error)

@@ -21,7 +21,7 @@ use datafusion_table_providers_common::sql::arrow_sql_gen::statement::{
     table_reference_to_sea_table_ref, CreateTableBuilder, IndexBuilder, InsertBuilder,
 };
 use datafusion_table_providers_common::sql::db_connection_pool::dbconnection::{
-    self, get_schema, AsyncDbConnection,
+    self, AsyncDbConnection, DbConnectionExt,
 };
 use datafusion_table_providers_common::sql::db_connection_pool::DbInstanceKey;
 use datafusion_table_providers_common::sql::db_connection_pool::{
@@ -449,7 +449,8 @@ impl SqliteTableFactory {
         let pool = Arc::clone(&self.pool);
 
         let conn = pool.connect().await.context(DbConnectionSnafu)?;
-        let schema = get_schema(conn, &table_reference)
+        let schema = conn
+            .get_schema(&table_reference)
             .await
             .context(UnableToInferSchemaSnafu)?;
 

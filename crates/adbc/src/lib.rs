@@ -17,7 +17,7 @@ use crate::pool::ADBCPool;
 use crate::write::{ADBCTableWriterBuilder, AdbcDataSink};
 use datafusion_table_providers_common::sql::db_connection_pool::{
     self,
-    dbconnection::{get_schema, DbConnection},
+    dbconnection::{DbConnection, DbConnectionExt},
     DbConnectionPool,
 };
 
@@ -112,7 +112,7 @@ where
     ) -> Result<Arc<dyn TableProvider + 'static>, Box<dyn std::error::Error + Send + Sync>> {
         let pool = Arc::clone(&self.pool);
         let conn = Arc::clone(&pool).connect().await?;
-        let schema = get_schema(conn, &table_reference).await?;
+        let schema = conn.get_schema(&table_reference).await?;
         let dyn_pool: Arc<DynAdbcConnectionPool<D>> = pool;
 
         let table_provider = Arc::new(AdbcDBTable::new_with_schema(

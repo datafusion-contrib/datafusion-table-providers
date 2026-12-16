@@ -16,7 +16,7 @@ use datafusion_table_providers_common::util::{
 use datafusion_table_providers_common::{
     sql::db_connection_pool::{
         self,
-        dbconnection::{get_schema, DbConnection},
+        dbconnection::{DbConnection, DbConnectionExt},
         DbConnectionPool, DbInstanceKey, Mode,
     },
     UnsupportedTypeAction,
@@ -693,7 +693,7 @@ impl DuckDBTableFactory {
 
         let schema = match &self.schema {
             Some(schema) => Arc::clone(schema),
-            None => get_schema(conn, &table_reference).await?,
+            None => conn.get_schema(&table_reference).await?,
         };
         let (tbl_ref, cte) = if is_table_function(&table_reference) {
             let tbl_ref_view = create_table_function_view_name(&table_reference);

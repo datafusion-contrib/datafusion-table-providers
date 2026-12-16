@@ -6,7 +6,7 @@ use datafusion_federation::sql::{
 };
 use datafusion_federation::{FederatedTableProviderAdaptor, FederatedTableSource};
 use datafusion_table_providers_common::sql::db_connection_pool::dbconnection::{
-    get_schema, Error as DbError,
+    DbConnectionExt, Error as DbError,
 };
 use datafusion_table_providers_common::sql::sql_provider_datafusion::{
     get_stream, to_execution_error,
@@ -94,7 +94,7 @@ impl<T, P> SQLExecutor for DuckDBTable<T, P> {
             .connect()
             .await
             .map_err(to_execution_error)?;
-        get_schema(conn, &TableReference::from(table_name))
+        conn.get_schema(&TableReference::from(table_name))
             .await
             .boxed()
             .map_err(|e| DbError::UnableToGetSchema { source: e })
