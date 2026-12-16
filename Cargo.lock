@@ -1842,9 +1842,9 @@ dependencies = [
 
 [[package]]
 name = "datafusion-federation"
-version = "0.6.2"
+version = "0.6.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f9a50b985b8b988aff047d905e296830005c3843fa66639c0b63e59ff3a3d4b2"
+checksum = "c8ffed75486642efd831a7258f95c0abba7f5888cfb4b4b5764c18ce0a1e3d04"
 dependencies = [
  "arrow-json",
  "async-stream",

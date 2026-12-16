@@ -81,6 +81,10 @@ impl<T, P> SQLExecutor for DuckDBTable<T, P> {
         Ok(Box::pin(RecordBatchStreamAdapter::new(schema, stream)))
     }
 
+    fn supports_dynamic_filter_pushdown(&self) -> bool {
+        true
+    }
+
     async fn table_names(&self) -> DataFusionResult<Vec<String>> {
         Err(DataFusionError::NotImplemented(
             "table inference not implemented".to_string(),
