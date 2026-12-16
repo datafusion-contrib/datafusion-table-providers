@@ -1,6 +1,6 @@
 use std::{any::Any, sync::Arc};
 
-use crate::arrow_sql_gen::{self, map_column_to_data_type, rows_to_arrow};
+use crate::arrow_sql_gen::{self, add_extension_type, map_column_to_data_type, rows_to_arrow};
 use async_stream::stream;
 use datafusion::arrow::datatypes::{Field, Schema, SchemaRef};
 use datafusion::common::TableReference;
@@ -316,7 +316,10 @@ fn columns_meta_to_schema(columns_meta: Vec<Row>) -> Result<SchemaRef> {
             data_type,
         })?;
 
-        fields.push(Field::new(&column_name, arrow_data_type, true));
+        fields.push(add_extension_type(
+            Field::new(&column_name, arrow_data_type, true),
+            column_type,
+        ));
     }
     Ok(Arc::new(Schema::new(fields)))
 }

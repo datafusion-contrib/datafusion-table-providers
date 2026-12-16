@@ -23,6 +23,7 @@ use datafusion_table_providers_common::sql::arrow_sql_gen::arrow::map_data_type_
 use datafusion_table_providers_common::sql::arrow_sql_gen::statement::map_data_type_to_column_type;
 use geo_types::geometry::Point;
 use rust_decimal::Decimal;
+use schema::{add_extension_type, with_json_extension};
 use sea_query::{Alias, ColumnType, SeaRc};
 use snafu::prelude::*;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -373,12 +374,12 @@ pub fn rows_to_arrow(rows: &[Row], projected_schema: &Option<SchemaRef>) -> Resu
                 data_type = Some(DataType::Utf8);
             }
 
-            match &data_type {
-                Some(data_type) => {
-                    arrow_fields.push(Some(Field::new(column_name, data_type.clone(), nullable)));
-                }
-                None => arrow_fields.push(None),
-            }
+            arrow_fields.push(data_type.clone().map(|data_type| {
+                add_extension_type(
+                    Field::new(column_name, data_type, nullable),
+                    column_type.name(),
+                )
+            }));
             postgres_numeric_scales.push(numeric_scale);
             arrow_columns_builders
                 .push(map_data_type_to_array_builder_optional(data_type.as_ref()));
@@ -514,7 +515,7 @@ pub fn rows_to_arrow(rows: &[Row], projected_schema: &Option<SchemaRef>) -> Resu
                         .fail();
                     };
                     let v = row
-                        .try_get::<usize, Option<JsonbRawString>>(i)
+                        .try_get::<usize, Option<JsonbRawStr>>(i)
                         .with_context(|_| FailedToGetRowValueSnafu {
                             pg_type: postgres_type.clone(),
                         })?;
@@ -911,6 +912,14 @@ pub fn rows_to_arrow(rows: &[Row], projected_schema: &Option<SchemaRef>) -> Resu
                     ListBuilder<StringBuilder>,
                     String
                 ),
+                Type::JSON_ARRAY | Type::JSONB_ARRAY => handle_primitive_array_type!(
+                    postgres_type.clone(),
+                    builder,
+                    row,
+                    i,
+                    ListBuilder<StringBuilder>,
+                    JsonbRawStr<'_>
+                ),
                 Type::BOOL_ARRAY => handle_primitive_array_type!(
                     Type::BOOL_ARRAY,
                     builder,
@@ -1265,6 +1274,9 @@ fn map_column_type_to_data_type(column_type: &Type, field_name: &str) -> Result<
         Type::BOOL => Ok(Some(DataType::Boolean)),
         // Schema validation will only allow JSONB columns when `UnsupportedTypeAction` is set to `String`, so it is safe to handle JSONB here as strings.
         Type::JSON | Type::JSONB => Ok(Some(DataType::Utf8)),
+        Type::JSON_ARRAY | Type::JSONB_ARRAY => Ok(Some(DataType::List(Arc::new(
+            with_json_extension(Field::new_list_field(DataType::Utf8, true)),
+        )))),
         // Inspect the scale from the first row. Precision will always be 38 for Decimal128.
         Type::NUMERIC => Ok(None),
         // Inspect the scale from the first row. Precision will always be 38 for Decimal128.
@@ -1407,9 +1419,9 @@ pub(crate) fn get_postgres_composite_type_name(table_name: &str, field_name: &st
 /// parsing through `serde_json::Value`. JSONB prepends a `0x01` version byte
 /// which is stripped; JSON is returned as-is.
 #[derive(Debug)]
-struct JsonbRawString(String);
+struct JsonbRawStr<'a>(&'a str);
 
-impl<'a> FromSql<'a> for JsonbRawString {
+impl<'a> FromSql<'a> for JsonbRawStr<'a> {
     fn from_sql(
         ty: &Type,
         raw: &'a [u8],
@@ -1422,11 +1434,17 @@ impl<'a> FromSql<'a> for JsonbRawString {
         } else {
             raw
         };
-        Ok(JsonbRawString(String::from_utf8(json_bytes.to_vec())?))
+        Ok(JsonbRawStr(std::str::from_utf8(json_bytes)?))
     }
 
     fn accepts(ty: &Type) -> bool {
         matches!(*ty, Type::JSON | Type::JSONB)
+    }
+}
+
+impl AsRef<str> for JsonbRawStr<'_> {
+    fn as_ref(&self) -> &str {
+        self.0
     }
 }
 
@@ -1791,23 +1809,23 @@ mod tests {
     }
 
     #[test]
-    fn test_jsonb_raw_string_from_sql() {
+    fn test_jsonb_raw_str_from_sql() {
         // JSONB happy path: version byte 0x01 is stripped
         let json = r#"{"key":"value"}"#;
         let mut jsonb_raw: Vec<u8> = vec![0x01];
         jsonb_raw.extend_from_slice(json.as_bytes());
-        let result = JsonbRawString::from_sql(&Type::JSONB, &jsonb_raw)
+        let result = JsonbRawStr::from_sql(&Type::JSONB, &jsonb_raw)
             .expect("Failed to run FromSql for JSONB");
         assert_eq!(result.0, json);
 
         // JSON happy path: bytes returned as-is (no version byte)
         let json_raw = json.as_bytes();
-        let result = JsonbRawString::from_sql(&Type::JSON, json_raw)
-            .expect("Failed to run FromSql for JSON");
+        let result =
+            JsonbRawStr::from_sql(&Type::JSON, json_raw).expect("Failed to run FromSql for JSON");
         assert_eq!(result.0, json);
 
         // JSONB wrong version byte → error
-        let err = JsonbRawString::from_sql(&Type::JSONB, &[0x02, b'{', b'}'])
+        let err = JsonbRawStr::from_sql(&Type::JSONB, &[0x02, b'{', b'}'])
             .expect_err("Expected error for wrong JSONB version");
         assert!(
             err.to_string()

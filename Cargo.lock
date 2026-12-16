@@ -2357,6 +2357,7 @@ name = "datafusion-table-providers-common"
 version = "0.16.0"
 dependencies = [
  "arrow",
+ "arrow-schema",
  "async-trait",
  "bigdecimal",
  "chrono",
@@ -2471,6 +2472,7 @@ name = "datafusion-table-providers-mysql"
 version = "0.16.0"
 dependencies = [
  "arrow",
+ "arrow-schema",
  "async-stream",
  "async-trait",
  "bigdecimal",

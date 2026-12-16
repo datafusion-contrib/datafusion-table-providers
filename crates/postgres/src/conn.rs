@@ -1,9 +1,9 @@
 use std::any::Any;
-use std::collections::HashMap;
 use std::error::Error;
 use std::sync::Arc;
 
 use crate::arrow_sql_gen::rows_to_arrow;
+use crate::arrow_sql_gen::schema::add_extension_type;
 use crate::arrow_sql_gen::schema::pg_data_type_to_arrow_type;
 use crate::arrow_sql_gen::schema::ParseContext;
 use crate::pool::ConnectionManager;
@@ -451,11 +451,9 @@ impl<'a> AsyncDbConnection<PostgresPooledConnection, &'a (dyn ToSql + Sync)>
 
             // The Arrow mapping is lossy (`varchar(50)` and `citext` both land on
             // `Utf8`), so keep the source type the catalog reported alongside it.
-            fields.push(
-                Field::new(column.name, arrow_type, column.nullable).with_metadata(HashMap::from(
-                    [(SOURCE_TYPE_METADATA_KEY.to_string(), column.source_type)],
-                )),
-            );
+            let field = Field::new(column.name, arrow_type, column.nullable)
+                .with_metadata([(SOURCE_TYPE_METADATA_KEY.to_string(), column.source_type)]);
+            fields.push(add_extension_type(field, &column.data_type));
         }
 
         let schema = Arc::new(Schema::new(fields));
