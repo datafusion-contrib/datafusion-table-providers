@@ -382,14 +382,14 @@ pub fn rows_to_arrow(rows: &[Row], projected_schema: &Option<SchemaRef>) -> Resu
                 // Collect the JSON text in a temporary Utf8 builder and decode it into
                 // the projected complex Arrow type after row collection.
                 data_type = Some(DataType::Utf8);
-            } 
-            
+            }
+
             arrow_fields.push(data_type.clone().map(|data_type| {
                 add_extension_type(
                     build_projected_field(column_name, dt.clone(), projected_schema),
                     column_type.name(),
                 )
-            })); 
+            }));
             postgres_numeric_scales.push(numeric_scale);
             arrow_columns_builders
                 .push(map_data_type_to_array_builder_optional(data_type.as_ref()));
