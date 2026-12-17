@@ -1,3 +1,4 @@
+use arrow_schema::extension::{ExtensionType, Json, Uuid};
 use bigdecimal::BigDecimal;
 use chrono::{DateTime, Offset, TimeZone};
 use datafusion::arrow::{
@@ -186,6 +187,24 @@ macro_rules! push_list_values {
 pub struct InsertBuilder<'a> {
     table: TableReference,
     record_batches: &'a Vec<RecordBatch>,
+}
+
+fn is_postgres_builder<T: QueryBuilder + 'static>(query_builder: &T) -> bool {
+    (query_builder as &dyn std::any::Any).is::<PostgresQueryBuilder>()
+}
+
+/// The SQL value of `bytes`, a value of the `FixedSizeBinary` `field`: a `uuid` for UUIDs on
+/// Postgres, whose binary literals are `bytea`, and the bytes themselves otherwise.
+fn fixed_size_binary_value<T: QueryBuilder + 'static>(
+    field: &Field,
+    bytes: &[u8],
+    query_builder: &T,
+) -> Result<SimpleExpr> {
+    if is_postgres_builder(query_builder) && is_uuid_field(field) {
+        Ok(Expr::val(uuid_to_string(bytes)?).cast_as(Alias::new("uuid")))
+    } else {
+        Ok(bytes.into())
+    }
 }
 
 pub fn use_json_insert_for_type<T: QueryBuilder + 'static>(
@@ -619,7 +638,11 @@ impl<'a> InsertBuilder<'a> {
                                     &mut row_values,
                                 )?;
                             } else {
-                                insert_list_into_row_values(list_array, list_type, &mut row_values);
+                                insert_list_into_row_values(
+                                    list_array,
+                                    list_type,
+                                    &mut row_values,
+                                )?;
                             }
                         }
                     }
@@ -639,7 +662,11 @@ impl<'a> InsertBuilder<'a> {
                                     &mut row_values,
                                 )?;
                             } else {
-                                insert_list_into_row_values(list_array, list_type, &mut row_values);
+                                insert_list_into_row_values(
+                                    list_array,
+                                    list_type,
+                                    &mut row_values,
+                                )?;
                             }
                         }
                     }
@@ -659,7 +686,11 @@ impl<'a> InsertBuilder<'a> {
                                     &mut row_values,
                                 )?;
                             } else {
-                                insert_list_into_row_values(list_array, list_type, &mut row_values);
+                                insert_list_into_row_values(
+                                    list_array,
+                                    list_type,
+                                    &mut row_values,
+                                )?;
                             }
                         }
                     }
@@ -698,7 +729,11 @@ impl<'a> InsertBuilder<'a> {
                                 continue;
                             }
 
-                            row_values.push(valid_array.value(row).into());
+                            row_values.push(fixed_size_binary_value(
+                                record_batch.schema_ref().field(col),
+                                valid_array.value(row),
+                                query_builder,
+                            )?);
                         }
                     }
                     DataType::BinaryView => {
@@ -808,7 +843,7 @@ impl<'a> InsertBuilder<'a> {
 
                             let mut param_values: Vec<SimpleExpr> = vec![];
 
-                            for col in valid_array.columns() {
+                            for (field, col) in fields.iter().zip(valid_array.columns()) {
                                 match col.data_type() {
                                     DataType::Int8 => {
                                         let int_array =
@@ -923,7 +958,11 @@ impl<'a> InsertBuilder<'a> {
                                             .downcast_ref::<array::FixedSizeBinaryArray>();
 
                                         if let Some(valid_binary_array) = binary_array {
-                                            param_values.push(valid_binary_array.value(row).into());
+                                            param_values.push(fixed_size_binary_value(
+                                                field,
+                                                valid_binary_array.value(row),
+                                                query_builder,
+                                            )?);
                                         }
                                     }
                                     DataType::LargeBinary => {
@@ -1174,12 +1213,24 @@ fn insert_timestamp_into_row_values(
     }
 }
 
+/// The Postgres array type to cast a list of strings with `item` field to.
+///
+/// JSON items are cast to `json[]` because Postgres does not implicitly convert `text[]` into
+/// `json[]` or `jsonb[]` on insert, while `json[]` converts into both, and into `text[]`.
+fn text_array_type(item: &Field) -> &'static str {
+    if is_json_field(item) {
+        "json[]"
+    } else {
+        "text[]"
+    }
+}
+
 #[allow(clippy::needless_pass_by_value)]
 fn insert_list_into_row_values(
     list_array: Arc<dyn Array>,
     list_type: &Arc<Field>,
     row_values: &mut Vec<SimpleExpr>,
-) {
+) -> Result<()> {
     match list_type.data_type() {
         DataType::Int8 => push_list_values!(
             list_type.data_type(),
@@ -1239,7 +1290,7 @@ fn insert_list_into_row_values(
             }
             let expr: SimpleExpr = list_values.into();
             // We must cast here in case the array is empty which SeaQuery does not handle.
-            row_values.push(expr.cast_as(Alias::new("text[]")));
+            row_values.push(expr.cast_as(Alias::new(text_array_type(list_type))));
         }
         DataType::LargeUtf8 => {
             let mut list_values: Vec<String> = vec![];
@@ -1253,7 +1304,7 @@ fn insert_list_into_row_values(
             }
             let expr: SimpleExpr = list_values.into();
             // We must cast here in case the array is empty which SeaQuery does not handle.
-            row_values.push(expr.cast_as(Alias::new("text[]")));
+            row_values.push(expr.cast_as(Alias::new(text_array_type(list_type))));
         }
         DataType::Utf8View => {
             let mut list_values: Vec<String> = vec![];
@@ -1264,7 +1315,7 @@ fn insert_list_into_row_values(
                 }
             }
             let expr: SimpleExpr = list_values.into();
-            row_values.push(expr.cast_as(Alias::new("text[]")));
+            row_values.push(expr.cast_as(Alias::new(text_array_type(list_type))));
         }
         DataType::Boolean => push_list_values!(
             list_type.data_type(),
@@ -1286,11 +1337,26 @@ fn insert_list_into_row_values(
             // We must cast here in case the array is empty which SeaQuery does not handle.
             row_values.push(expr.cast_as(Alias::new("bytea[]")));
         }
+        DataType::FixedSizeBinary(_) if is_uuid_field(list_type) => {
+            let mut list_values: Vec<String> = Vec::new();
+            if let Some(valid_array) = list_array
+                .as_any()
+                .downcast_ref::<array::FixedSizeBinaryArray>()
+            {
+                for i in 0..valid_array.len() {
+                    list_values.push(uuid_to_string(valid_array.value(i))?);
+                }
+            }
+            let expr: SimpleExpr = list_values.into();
+            // We must cast here in case the array is empty which SeaQuery does not handle.
+            row_values.push(expr.cast_as(Alias::new("uuid[]")));
+        }
         _ => unimplemented!(
             "Data type mapping not implemented for {}",
             list_type.data_type()
         ),
     }
+    Ok(())
 }
 
 #[allow(clippy::cast_sign_loss)]
@@ -1430,6 +1496,29 @@ fn insert_struct_into_row_values_json(
     row_values.push(expr);
 
     Ok(())
+}
+
+/// Whether `field` holds JSON text, i.e. has the `arrow.json` extension.
+pub fn is_json_field(field: &Field) -> bool {
+    field.extension_type_name() == Some(Json::NAME)
+}
+
+/// Whether `field` holds UUIDs, i.e. has the`arrow.uuid` extension.
+pub fn is_uuid_field(field: &Field) -> bool {
+    field.extension_type_name() == Some(Uuid::NAME)
+}
+
+/// Formats the 16 bytes of a UUID in its canonical hyphenated form.
+fn uuid_to_string(bytes: &[u8]) -> Result<String> {
+    uuid::Uuid::from_slice(bytes)
+        .map(|uuid| {
+            uuid.hyphenated()
+                .encode_lower(&mut uuid::Uuid::encode_buffer())
+                .to_owned()
+        })
+        .map_err(|e| Error::FailedToCreateInsertStatement {
+            source: Box::new(e),
+        })
 }
 
 #[cfg(test)]
@@ -1657,6 +1746,104 @@ mod tests {
         assert_eq!(
             sql,
             "INSERT INTO \"arrays\" (\"list\") VALUES (CAST(ARRAY [1,2,3] AS int4[])), (CAST(ARRAY [4,5,6] AS int4[])), (CAST(ARRAY [7,8,9] AS int4[]))"
+        );
+    }
+
+    #[test]
+    fn test_table_insertion_with_json_list() {
+        let item =
+            Arc::new(Field::new("item", DataType::Utf8, true).with_extension_type(Json::default()));
+        let schema = Schema::new(vec![
+            Field::new("docs", DataType::List(Arc::clone(&item)), true),
+            Field::new(
+                "texts",
+                DataType::List(Field::new_list_field(DataType::Utf8, true).into()),
+                true,
+            ),
+        ]);
+        let mut docs = datafusion::arrow::array::ListBuilder::new(
+            datafusion::arrow::array::StringBuilder::new(),
+        )
+        .with_field(item);
+        docs.values().append_value(r#"{"a":1}"#);
+        docs.append(true);
+        let mut texts = datafusion::arrow::array::ListBuilder::new(
+            datafusion::arrow::array::StringBuilder::new(),
+        );
+        texts.values().append_value("a");
+        texts.append(true);
+        let batch = RecordBatch::try_new(
+            Arc::new(schema),
+            vec![Arc::new(docs.finish()), Arc::new(texts.finish())],
+        )
+        .expect("Unable to build record batch");
+
+        let sql = InsertBuilder::new(&TableReference::from("docs"), &vec![batch])
+            .build_postgres(None)
+            .expect("Failed to build insert statement");
+        assert_eq!(
+            sql,
+            r#"INSERT INTO "docs" ("docs", "texts") VALUES (CAST(ARRAY ['{"a":1}'] AS json[]), CAST(ARRAY ['a'] AS text[]))"#
+        );
+    }
+
+    #[test]
+    fn test_table_insertion_with_uuid() {
+        let uuid = 0x8f2b_fa59_4e30_4b0a_8b9a_3c1e_26f9_a0b1_u128.to_be_bytes();
+        let uuid_field = |name: &str| {
+            Field::new(name, DataType::FixedSizeBinary(16), true).with_extension_type(Uuid)
+        };
+        let item = Arc::new(uuid_field("item"));
+        let schema = Schema::new(vec![
+            uuid_field("uuid"),
+            Field::new("bytes", DataType::FixedSizeBinary(16), true),
+            Field::new("uuids", DataType::List(Arc::clone(&item)), true),
+        ]);
+        let uuids = array::FixedSizeBinaryArray::try_from_sparse_iter_with_size(
+            [Some(uuid), None].into_iter(),
+            16,
+        )
+        .expect("Unable to build uuid array");
+        let mut lists = datafusion::arrow::array::ListBuilder::new(
+            datafusion::arrow::array::FixedSizeBinaryBuilder::new(16),
+        )
+        .with_field(item);
+        lists
+            .values()
+            .append_value(uuid)
+            .expect("Unable to append uuid");
+        lists.append(true);
+        lists.append(true);
+        let batch = RecordBatch::try_new(
+            Arc::new(schema),
+            vec![
+                Arc::new(uuids.clone()),
+                Arc::new(uuids),
+                Arc::new(lists.finish()),
+            ],
+        )
+        .expect("Unable to build record batch");
+        let batches = vec![batch];
+
+        let sql = InsertBuilder::new(&TableReference::from("uuids"), &batches)
+            .build_postgres(None)
+            .expect("Failed to build insert statement");
+        assert_eq!(
+            sql,
+            "INSERT INTO \"uuids\" (\"uuid\", \"bytes\", \"uuids\") VALUES \
+            (CAST('8f2bfa59-4e30-4b0a-8b9a-3c1e26f9a0b1' AS uuid), '\\x8F2BFA594E304B0A8B9A3C1E26F9A0B1', CAST(ARRAY ['8f2bfa59-4e30-4b0a-8b9a-3c1e26f9a0b1'] AS uuid[])), \
+            (NULL, NULL, CAST('{}' AS uuid[]))"
+        );
+
+        // Other databases store the UUID bytes as is.
+        let scalars = vec![batches[0].project(&[0, 1]).expect("Unable to project")];
+        let sql = InsertBuilder::new(&TableReference::from("uuids"), &scalars)
+            .build_sqlite(None)
+            .expect("Failed to build insert statement");
+        assert_eq!(
+            sql,
+            "INSERT INTO \"uuids\" (\"uuid\", \"bytes\") VALUES \
+            (x'8F2BFA594E304B0A8B9A3C1E26F9A0B1', x'8F2BFA594E304B0A8B9A3C1E26F9A0B1'), (NULL, NULL)"
         );
     }
 

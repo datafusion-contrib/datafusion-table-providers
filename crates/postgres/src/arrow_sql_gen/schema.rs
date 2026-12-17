@@ -1,6 +1,6 @@
 use arrow::datatypes::{DataType, Field, Fields, IntervalUnit, TimeUnit};
 use arrow::error::ArrowError;
-use arrow_schema::extension::Json;
+use arrow_schema::extension::{Json, Uuid};
 use serde_json::json;
 use serde_json::Value;
 use std::sync::Arc;
@@ -75,8 +75,10 @@ pub(crate) fn pg_data_type_to_arrow_type(
         "real" | "float4" => Ok(DataType::Float32),
         "double precision" | "float8" => Ok(DataType::Float64),
         "\"char\"" => Ok(DataType::Int8),
-        "character" | "char" | "character varying" | "varchar" | "text" | "bpchar" | "uuid"
-        | "name" => Ok(DataType::Utf8),
+        "character" | "char" | "character varying" | "varchar" | "text" | "bpchar" | "name" => {
+            Ok(DataType::Utf8)
+        }
+        "uuid" => Ok(DataType::FixedSizeBinary(16)),
         "bytea" => Ok(DataType::Binary),
         "date" => Ok(DataType::Date32),
         "time" | "time without time zone" => Ok(DataType::Time64(TimeUnit::Nanosecond)),
@@ -204,10 +206,11 @@ fn parse_array_type(
 /// Tags `field` with the canonical Arrow extension type matching the Postgres type `pg_type`,
 /// if any.
 pub(crate) fn add_extension_type(field: Field, pg_type: &str) -> Field {
-    if matches!(pg_type, "json" | "jsonb") {
-        with_json_extension(field)
-    } else {
-        field
+    match pg_type {
+        "json" | "jsonb" => with_json_extension(field),
+        // `uuid` values read as strings, for a projected schema declaring them so, stay untagged.
+        "uuid" if *field.data_type() == DataType::FixedSizeBinary(16) => with_uuid_extension(field),
+        _ => field,
     }
 }
 
@@ -215,6 +218,13 @@ pub(crate) fn add_extension_type(field: Field, pg_type: &str) -> Field {
 pub(crate) fn with_json_extension(mut field: Field) -> Field {
     // Fails, leaving the field untagged, only if its data type cannot hold JSON text.
     let _ = field.try_with_extension_type(Json::default());
+    field
+}
+
+/// Tags `field` with the canonical `arrow.uuid` extension type, for a field holding UUID bytes.
+pub(crate) fn with_uuid_extension(mut field: Field) -> Field {
+    // Fails, leaving the field untagged, only if its data type is not `FixedSizeBinary(16)`.
+    let _ = field.try_with_extension_type(Uuid);
     field
 }
 
@@ -263,7 +273,10 @@ fn parse_composite_type(
             } else {
                 pg_data_type_to_arrow_type(attr_type, context, variant)?
             };
-            Ok(Field::new(name, field_type, true))
+            Ok(add_extension_type(
+                Field::new(name, field_type, true),
+                attr_type,
+            ))
         })
         .collect();
 
@@ -616,7 +629,7 @@ mod tests {
         // Test UUID type
         assert_eq!(
             pg_data_type_to_arrow_type("uuid", &context, None).expect("Failed to convert uuid"),
-            DataType::Utf8
+            DataType::FixedSizeBinary(16)
         );
 
         // Test text search types
@@ -689,6 +702,21 @@ mod tests {
         };
         assert_eq!(item.data_type(), &DataType::Utf8);
         assert_eq!(item.extension_type_name(), Some(Json::NAME));
+    }
+
+    #[test]
+    fn test_parse_uuid_array_type_tags_items() {
+        let uuid_array = ParseContext::new().with_type_details(json!({
+            "type": "array",
+            "element_type": "uuid",
+        }));
+        let DataType::List(item) =
+            parse_array_type(&uuid_array, None).expect("Failed to parse uuid array")
+        else {
+            panic!("uuid[] should map to a list");
+        };
+        assert_eq!(item.data_type(), &DataType::FixedSizeBinary(16));
+        assert_eq!(item.extension_type_name(), Some(Uuid::NAME));
     }
 
     #[test]

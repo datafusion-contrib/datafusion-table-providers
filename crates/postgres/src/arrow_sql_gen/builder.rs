@@ -3,6 +3,8 @@ use sea_query::{Alias, ColumnDef, PostgresQueryBuilder, TableBuilder};
 
 use datafusion_table_providers_common::sql::arrow_sql_gen::statement::map_data_type_to_column_type;
 
+use super::extension_column_type_postgres;
+
 pub struct TypeBuilder {
     name: String,
     columns: Vec<ColumnDef>,
@@ -69,7 +71,8 @@ impl TypeBuilder {
 fn fields_to_simple_column_defs(fields: &Fields) -> Vec<ColumnDef> {
     let mut column_defs = Vec::new();
     for field in fields {
-        let column_type = map_data_type_to_column_type(field.data_type());
+        let column_type = extension_column_type_postgres(field)
+            .unwrap_or_else(|| map_data_type_to_column_type(field.data_type()));
         let column_def = ColumnDef::new_with_type(Alias::new(field.name()), column_type);
 
         column_defs.push(column_def);
@@ -109,6 +112,23 @@ mod tests {
             END IF;
         END $$;
         "#
+        );
+    }
+
+    #[test]
+    fn test_type_builder_with_extension_fields() {
+        let schema = Schema::new(vec![
+            Field::new("id", DataType::FixedSizeBinary(16), false)
+                .with_extension_type(arrow_schema::extension::Uuid),
+            Field::new("doc", DataType::Utf8, true)
+                .with_extension_type(arrow_schema::extension::Json::default()),
+        ]);
+
+        let sql = TypeBuilder::new("person".to_string(), schema.fields()).build();
+
+        assert!(
+            sql.contains(r#"CREATE TYPE person AS ("id" uuid, "doc" json );"#),
+            "{sql}"
         );
     }
 }

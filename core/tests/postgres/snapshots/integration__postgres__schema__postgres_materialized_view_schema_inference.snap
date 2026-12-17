@@ -179,9 +179,12 @@ Schema {
         },
         Field {
             name: "uuid_col",
-            data_type: Utf8,
+            data_type: FixedSizeBinary(
+                16,
+            ),
             nullable: true,
             metadata: {
+                "ARROW:extension:name": "arrow.uuid",
                 "source_type": "uuid",
             },
         },
