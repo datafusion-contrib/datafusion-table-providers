@@ -116,6 +116,7 @@ pub fn map_data_type_to_array_builder(data_type: &DataType) -> Box<dyn ArrayBuil
                 DataType::Utf8 => list!(StringBuilder::new()),
                 DataType::Boolean => list!(BooleanBuilder::new()),
                 DataType::Binary => list!(BinaryBuilder::new()),
+                DataType::FixedSizeBinary(size) => list!(FixedSizeBinaryBuilder::new(*size)),
                 // List of struct (e.g. PostgreSQL composite arrays). The list values
                 // builder must be a concrete `StructBuilder` (not a boxed `dyn
                 // ArrayBuilder`) so callers can downcast to `ListBuilder<StructBuilder>`;

@@ -1,12 +1,12 @@
 use crate::{arrow_record_batch_gen::*, docker::ContainerManager};
 use arrow::{
     array::{
-        Array, Decimal128Array, Decimal128Builder, Int32Array, Int64Array, ListArray, ListBuilder,
-        RecordBatch, StringArray, StringBuilder, StructArray, UInt64Array,
+        Array, Decimal128Array, Decimal128Builder, FixedSizeBinaryArray, Int32Array, Int64Array,
+        ListArray, ListBuilder, RecordBatch, StringArray, StringBuilder, StructArray, UInt64Array,
     },
     datatypes::{DataType, Field, Schema, SchemaRef},
 };
-use arrow_schema::extension::{ExtensionType, Json};
+use arrow_schema::extension::{ExtensionType, Json, Uuid};
 use datafusion::logical_expr::CreateExternalTable;
 use datafusion::physical_plan::collect;
 use datafusion::{catalog::TableProvider, execution::context::SessionContext};
@@ -149,6 +149,7 @@ fn global_teardown() {
 #[case::list(get_arrow_list_record_batch(), "list")]
 #[case::null(get_arrow_null_record_batch(), "null")]
 #[case::bytea_array(get_arrow_bytea_array_record_batch(), "bytea_array")]
+#[case::uuid(get_arrow_uuid_record_batch(), "uuid")]
 #[test_log::test(tokio::test)]
 async fn test_arrow_postgres_roundtrip(
     #[case] arrow_result: (RecordBatch, SchemaRef),
@@ -196,6 +197,7 @@ async fn test_arrow_postgres_one_way() {
     test_postgres_jsonb_type(port).await;
     test_postgres_json_type(port).await;
     test_postgres_json_array_type(port).await;
+    test_postgres_uuid_type(port).await;
     test_postgres_jsonb_list_struct_with_projected_schema(port).await;
     test_postgres_json_list_struct_with_projected_schema(port).await;
     test_postgres_composite_array_list_struct(port).await;
@@ -1175,6 +1177,128 @@ async fn test_postgres_json_array_type(port: u16) {
         .map(|v| serde_json::from_str(v.expect("item should not be null")).unwrap())
         .collect();
     assert_eq!(items, vec![json!({"b": 2}), json!([3])]);
+}
+
+/// `uuid` columns and `uuid[]` items are read as `FixedSizeBinary(16)` with the `arrow.uuid`
+/// extension, in the table schema and in the decoded batches alike.
+async fn test_postgres_uuid_type(port: u16) {
+    let create_table_stmt = "
+    CREATE TABLE uuid_values (
+        id INT PRIMARY KEY,
+        u UUID,
+        us UUID[]
+    );";
+
+    let insert_table_stmt = "
+    INSERT INTO uuid_values (id, u, us) VALUES
+    (1, '8f2bfa59-4e30-4b0a-8b9a-3c1e26f9a0b1',
+        ARRAY['e9c0b2a0-6c1e-11ee-8c99-0242ac120002', NULL]::UUID[]),
+    (2, NULL, NULL);
+    ";
+
+    let batches = query_postgres_one_way(
+        port,
+        "uuid_values",
+        create_table_stmt,
+        insert_table_stmt,
+        None,
+        UnsupportedTypeAction::Error,
+        Some("SELECT u, us FROM uuid_values ORDER BY id"),
+    )
+    .await;
+    assert_eq!(batches.len(), 1);
+    let batch = &batches[0];
+
+    let schema = batch.schema();
+    assert_eq!(schema.field(0).data_type(), &DataType::FixedSizeBinary(16));
+    assert_eq!(schema.field(0).extension_type_name(), Some(Uuid::NAME));
+    let DataType::List(item_field) = schema.field(1).data_type().clone() else {
+        panic!("uuid[] should map to a list");
+    };
+    assert_eq!(item_field.data_type(), &DataType::FixedSizeBinary(16));
+    assert_eq!(item_field.extension_type_name(), Some(Uuid::NAME));
+
+    let u = batch
+        .column(0)
+        .as_any()
+        .downcast_ref::<FixedSizeBinaryArray>()
+        .expect("column should be FixedSizeBinaryArray");
+    assert_eq!(
+        u.value(0),
+        0x8f2bfa59_4e30_4b0a_8b9a_3c1e26f9a0b1_u128.to_be_bytes()
+    );
+    assert!(u.is_null(1));
+
+    let us = batch
+        .column(1)
+        .as_any()
+        .downcast_ref::<ListArray>()
+        .expect("column should be ListArray");
+    assert!(us.is_null(1));
+    let items = us.value(0);
+    let items = items
+        .as_any()
+        .downcast_ref::<FixedSizeBinaryArray>()
+        .expect("items should be FixedSizeBinaryArray");
+    assert_eq!(items.len(), 2);
+    assert_eq!(
+        items.value(0),
+        0xe9c0b2a0_6c1e_11ee_8c99_0242ac120002_u128.to_be_bytes()
+    );
+    assert!(items.is_null(1));
+
+    // A schema declaring the columns as strings keeps reading them as strings.
+    let pool = common::get_postgres_connection_pool(port)
+        .await
+        .expect("Postgres connection pool should be created");
+    let sqltable_pool: Arc<DynPostgresConnectionPool> = Arc::new(pool);
+    let string_schema = Arc::new(Schema::new(vec![
+        Field::new("id", DataType::Int32, false),
+        Field::new("u", DataType::Utf8, true),
+        Field::new(
+            "us",
+            DataType::List(Arc::new(Field::new_list_field(DataType::Utf8, true))),
+            true,
+        ),
+    ]));
+    let table = SqlTable::new_with_schema("postgres", &sqltable_pool, string_schema, "uuid_values");
+    let ctx = SessionContext::new();
+    ctx.register_table("uuid_values", Arc::new(table))
+        .expect("Table should be registered");
+    let batches = ctx
+        .sql("SELECT u, us FROM uuid_values ORDER BY id")
+        .await
+        .expect("DataFrame should be created from query")
+        .collect()
+        .await
+        .expect("RecordBatch should be collected");
+    assert_eq!(batches.len(), 1);
+    let batch = &batches[0];
+    assert_eq!(batch.schema().field(0).extension_type_name(), None);
+
+    let u = batch
+        .column(0)
+        .as_any()
+        .downcast_ref::<StringArray>()
+        .expect("column should be StringArray");
+    assert_eq!(u.value(0), "8f2bfa59-4e30-4b0a-8b9a-3c1e26f9a0b1");
+    assert!(u.is_null(1));
+
+    let us = batch
+        .column(1)
+        .as_any()
+        .downcast_ref::<ListArray>()
+        .expect("column should be ListArray");
+    assert!(us.is_null(1));
+    let items = us.value(0);
+    let items = items
+        .as_any()
+        .downcast_ref::<StringArray>()
+        .expect("items should be StringArray");
+    assert_eq!(
+        items.iter().collect::<Vec<_>>(),
+        vec![Some("e9c0b2a0-6c1e-11ee-8c99-0242ac120002"), None]
+    );
 }
 
 async fn test_postgres_json_list_struct_projected(port: u16, sql_type: &str) {

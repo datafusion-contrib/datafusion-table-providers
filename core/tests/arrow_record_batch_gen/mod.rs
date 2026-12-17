@@ -824,6 +824,46 @@ pub(crate) fn get_arrow_bytea_array_record_batch() -> (RecordBatch, SchemaRef) {
     (record_batch, schema)
 }
 
+// UUID, as `FixedSizeBinary(16)` tagged with the `arrow.uuid` extension
+pub(crate) fn get_arrow_uuid_record_batch() -> (RecordBatch, SchemaRef) {
+    let uuid_field = |name: &str, nullable: bool| {
+        Field::new(name, DataType::FixedSizeBinary(16), nullable)
+            .with_extension_type(arrow_schema::extension::Uuid)
+    };
+    let first = 0x8f2bfa59_4e30_4b0a_8b9a_3c1e26f9a0b1_u128.to_be_bytes();
+    let second = 0xe9c0b2a0_6c1e_11ee_8c99_0242ac120002_u128.to_be_bytes();
+
+    let uuids =
+        FixedSizeBinaryArray::try_from_sparse_iter_with_size([Some(first), None].into_iter(), 16)
+            .expect("Failed to create uuid array");
+
+    let item_field = Arc::new(uuid_field("item", true));
+    let mut uuid_lists =
+        ListBuilder::new(FixedSizeBinaryBuilder::new(16)).with_field(Arc::clone(&item_field));
+    for uuid in [first, second] {
+        uuid_lists
+            .values()
+            .append_value(uuid)
+            .expect("Failed to append uuid");
+    }
+    uuid_lists.append(true);
+    uuid_lists.append(true);
+    let uuid_lists = uuid_lists.finish();
+
+    let schema = Arc::new(Schema::new(vec![
+        uuid_field("uuid", true),
+        Field::new("uuid_array", DataType::List(item_field), false),
+    ]));
+
+    let record_batch = RecordBatch::try_new(
+        Arc::clone(&schema),
+        vec![Arc::new(uuids), Arc::new(uuid_lists)],
+    )
+    .expect("Failed to created arrow uuid record batch");
+
+    (record_batch, schema)
+}
+
 // DICTIONARY_ARRAY
 pub(crate) fn get_arrow_dictionary_array_record_batch() -> (RecordBatch, SchemaRef) {
     let mut builder = StringDictionaryBuilder::<Int8Type>::new();

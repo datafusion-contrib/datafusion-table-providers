@@ -4,11 +4,11 @@ use std::sync::Arc;
 
 use arrow::array::{
     new_null_array, Array, ArrayBuilder, ArrayRef, BinaryBuilder, BooleanBuilder, Date32Builder,
-    Decimal128Builder, FixedSizeListBuilder, Float32Builder, Float64Builder, Int16Builder,
-    Int32Builder, Int64Builder, Int8Builder, IntervalMonthDayNanoBuilder, LargeBinaryBuilder,
-    LargeStringBuilder, ListBuilder, RecordBatch, RecordBatchOptions, StringArray, StringBuilder,
-    StringDictionaryBuilder, StructBuilder, Time64NanosecondBuilder, TimestampNanosecondBuilder,
-    UInt32Builder,
+    Decimal128Builder, FixedSizeBinaryBuilder, FixedSizeListBuilder, Float32Builder,
+    Float64Builder, Int16Builder, Int32Builder, Int64Builder, Int8Builder,
+    IntervalMonthDayNanoBuilder, LargeBinaryBuilder, LargeStringBuilder, ListBuilder, RecordBatch,
+    RecordBatchOptions, StringArray, StringBuilder, StringDictionaryBuilder, StructBuilder,
+    Time64NanosecondBuilder, TimestampNanosecondBuilder, UInt32Builder,
 };
 use arrow::datatypes::{
     DataType, Date32Type, Field, Int8Type, IntervalMonthDayNanoType, IntervalUnit, Schema,
@@ -20,10 +20,12 @@ use byteorder::{BigEndian, ReadBytesExt};
 use chrono::{DateTime, Timelike, Utc};
 use composite::CompositeType;
 use datafusion_table_providers_common::sql::arrow_sql_gen::arrow::map_data_type_to_array_builder_optional;
-use datafusion_table_providers_common::sql::arrow_sql_gen::statement::map_data_type_to_column_type;
+use datafusion_table_providers_common::sql::arrow_sql_gen::statement::{
+    is_json_field, is_uuid_field, map_data_type_to_column_type,
+};
 use geo_types::geometry::Point;
 use rust_decimal::Decimal;
-use schema::{add_extension_type, with_json_extension};
+use schema::{add_extension_type, with_json_extension, with_uuid_extension};
 use sea_query::{Alias, ColumnType, SeaRc};
 use snafu::prelude::*;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -64,6 +66,12 @@ pub enum Error {
     FailedToGetRowValue {
         pg_type: Type,
         source: tokio_postgres::Error,
+    },
+
+    #[snafu(display("Failed to append a {pg_type} value: {source}"))]
+    FailedToAppendValue {
+        pg_type: Type,
+        source: arrow::error::ArrowError,
     },
 
     #[snafu(display("Failed to get a composite row value for {pg_type}: {source}"))]
@@ -279,6 +287,23 @@ macro_rules! append_composite_fields_to_struct {
                 .fail();
             };
 
+            if *field.type_() == Type::UUID {
+                let Some(field_builder) = $struct_builder.field_builder::<FixedSizeBinaryBuilder>(idx)
+                else {
+                    return FailedToDowncastBuilderSnafu {
+                        postgres_type: format!("{}", field.type_()),
+                    }
+                    .fail();
+                };
+                let v = $composite_type.try_get(field_name).context(
+                    FailedToGetCompositeRowValueSnafu {
+                        pg_type: Type::UUID,
+                    },
+                )?;
+                append_uuid(field_builder, v)?;
+                continue;
+            }
+
             handle_composite_types!(
                 field_type,
                 field.type_(),
@@ -328,6 +353,10 @@ pub fn rows_to_arrow(rows: &[Row], projected_schema: &Option<SchemaRef>) -> Resu
 
             let mut numeric_scale: Option<u32> = None;
 
+            let projected_field = projected_schema
+                .as_ref()
+                .and_then(|schema| schema.field_with_name(column_name).ok());
+
             let mut data_type = if *column_type == Type::NUMERIC {
                 if let Some(schema) = projected_schema.as_ref() {
                     match get_decimal_column_precision_and_scale(column_name, schema) {
@@ -356,13 +385,12 @@ pub fn rows_to_arrow(rows: &[Row], projected_schema: &Option<SchemaRef>) -> Resu
                 } else {
                     None
                 }
+            } else if let data_type @ Some(_) = uuid_string_data_type(column_type, projected_field)
+            {
+                data_type
             } else {
                 map_column_type_to_data_type(column_type, column_name)?
             };
-
-            let projected_field = projected_schema
-                .as_ref()
-                .and_then(|schema| schema.field_with_name(column_name).ok());
 
             let nullable = projected_field
                 .map(|field| field.is_nullable())
@@ -839,21 +867,60 @@ pub fn rows_to_arrow(rows: &[Row], projected_schema: &Option<SchemaRef>) -> Resu
                     let Some(builder) = builder else {
                         return NoBuilderForIndexSnafu { index: i }.fail();
                     };
-                    let Some(builder) = builder.as_any_mut().downcast_mut::<StringBuilder>() else {
-                        return FailedToDowncastBuilderSnafu {
-                            postgres_type: format!("{postgres_type}"),
-                        }
-                        .fail();
-                    };
                     let v = row.try_get::<usize, Option<uuid::Uuid>>(i).context(
                         FailedToGetRowValueSnafu {
                             pg_type: Type::UUID,
                         },
                     )?;
-
-                    match v {
-                        Some(v) => builder.append_value(v.to_string()),
-                        None => builder.append_null(),
+                    let builder = builder.as_any_mut();
+                    if let Some(builder) = builder.downcast_mut::<FixedSizeBinaryBuilder>() {
+                        append_uuid(builder, v)?;
+                    } else if let Some(builder) = builder.downcast_mut::<StringBuilder>() {
+                        append_uuid_string(builder, v);
+                    } else {
+                        return FailedToDowncastBuilderSnafu {
+                            postgres_type: format!("{postgres_type}"),
+                        }
+                        .fail();
+                    }
+                }
+                Type::UUID_ARRAY => {
+                    let Some(builder) = builder else {
+                        return NoBuilderForIndexSnafu { index: i }.fail();
+                    };
+                    let v = row
+                        .try_get::<usize, Option<Vec<Option<uuid::Uuid>>>>(i)
+                        .context(FailedToGetRowValueSnafu {
+                            pg_type: Type::UUID_ARRAY,
+                        })?;
+                    let builder = builder.as_any_mut();
+                    if let Some(builder) =
+                        builder.downcast_mut::<ListBuilder<FixedSizeBinaryBuilder>>()
+                    {
+                        if let Some(v) = v {
+                            for item in v {
+                                append_uuid(builder.values(), item)?;
+                            }
+                            builder.append(true);
+                        } else {
+                            builder.append_null();
+                        }
+                    } else if let Some(builder) =
+                        builder.downcast_mut::<ListBuilder<StringBuilder>>()
+                    {
+                        if let Some(v) = v {
+                            for item in v {
+                                append_uuid_string(builder.values(), item);
+                            }
+                            builder.append(true);
+                        } else {
+                            builder.append_null();
+                        }
+                    } else {
+                        return FailedToDowncastBuilderSnafu {
+                            postgres_type: format!("{postgres_type}"),
+                        }
+                        .fail();
                     }
                 }
                 Type::INT2_ARRAY => handle_primitive_array_type!(
@@ -1267,9 +1334,11 @@ fn map_column_type_to_data_type(column_type: &Type, field_name: &str) -> Result<
         Type::FLOAT4 => Ok(Some(DataType::Float32)),
         Type::FLOAT8 => Ok(Some(DataType::Float64)),
         Type::CHAR => Ok(Some(DataType::Int8)),
-        Type::TEXT | Type::VARCHAR | Type::BPCHAR | Type::UUID | Type::NAME => {
-            Ok(Some(DataType::Utf8))
-        }
+        Type::TEXT | Type::VARCHAR | Type::BPCHAR | Type::NAME => Ok(Some(DataType::Utf8)),
+        Type::UUID => Ok(Some(DataType::FixedSizeBinary(16))),
+        Type::UUID_ARRAY => Ok(Some(DataType::List(Arc::new(with_uuid_extension(
+            Field::new_list_field(DataType::FixedSizeBinary(16), true),
+        ))))),
         Type::BYTEA => Ok(Some(DataType::Binary)),
         Type::BOOL => Ok(Some(DataType::Boolean)),
         // Schema validation will only allow JSONB columns when `UnsupportedTypeAction` is set to `String`, so it is safe to handle JSONB here as strings.
@@ -1356,7 +1425,10 @@ fn map_column_type_to_data_type(column_type: &Type, field_name: &str) -> Result<
                     let field_type = map_column_type_to_data_type(field.type_(), field_name)?;
                     match field_type {
                         Some(field_type) => {
-                            arrow_fields.push(Field::new(field_name, field_type, true));
+                            arrow_fields.push(add_extension_type(
+                                Field::new(field_name, field_type, true),
+                                field.type_().name(),
+                            ));
                         }
                         None => {
                             return UnsupportedDataTypeSnafu {
@@ -1397,16 +1469,82 @@ fn map_column_type_to_data_type(column_type: &Type, field_name: &str) -> Result<
     }
 }
 
-pub(crate) fn map_data_type_to_column_type_postgres(
-    data_type: &DataType,
-    table_name: &str,
-    field_name: &str,
-) -> ColumnType {
-    match data_type {
-        DataType::Struct(_) => ColumnType::Custom(SeaRc::new(Alias::new(
-            get_postgres_composite_type_name(table_name, field_name),
-        ))),
-        _ => map_data_type_to_column_type(data_type),
+pub(crate) fn map_field_to_column_type_postgres(field: &Field, table_name: &str) -> ColumnType {
+    if let Some(column_type) = extension_column_type_postgres(field) {
+        return column_type;
+    }
+    if let DataType::List(item) | DataType::LargeList(item) | DataType::FixedSizeList(item, _) =
+        field.data_type()
+    {
+        if let Some(item_type) = extension_column_type_postgres(item) {
+            return ColumnType::Array(item_type.into());
+        }
+    }
+    if let DataType::Struct(_) = field.data_type() {
+        ColumnType::Custom(SeaRc::new(Alias::new(get_postgres_composite_type_name(
+            table_name,
+            field.name(),
+        ))))
+    } else {
+        map_data_type_to_column_type(field.data_type())
+    }
+}
+
+/// The string representation of `uuid` and `uuid[]` values, kept for columns the projected schema
+/// declares as strings (or lists of strings) instead of `FixedSizeBinary(16)`.
+fn uuid_string_data_type(column_type: &Type, projected_field: Option<&Field>) -> Option<DataType> {
+    let projected_type = projected_field?.data_type();
+    match *column_type {
+        Type::UUID if projected_type.is_string() => Some(DataType::Utf8),
+        Type::UUID_ARRAY => match projected_type {
+            DataType::List(item) | DataType::LargeList(item) | DataType::FixedSizeList(item, _)
+                if item.data_type().is_string() =>
+            {
+                Some(DataType::List(Arc::new(Field::new_list_field(
+                    DataType::Utf8,
+                    true,
+                ))))
+            }
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// Appends `uuid` to `builder` as its 16 bytes.
+fn append_uuid(builder: &mut FixedSizeBinaryBuilder, uuid: Option<uuid::Uuid>) -> Result<()> {
+    if let Some(uuid) = uuid {
+        builder
+            .append_value(uuid.as_bytes())
+            .context(FailedToAppendValueSnafu {
+                pg_type: Type::UUID,
+            })
+    } else {
+        builder.append_null();
+        Ok(())
+    }
+}
+
+/// Appends `uuid` to `builder` in its canonical hyphenated form.
+fn append_uuid_string(builder: &mut StringBuilder, uuid: Option<uuid::Uuid>) {
+    if let Some(uuid) = uuid {
+        builder.append_value(
+            uuid.hyphenated()
+                .encode_lower(&mut uuid::Uuid::encode_buffer()),
+        );
+    } else {
+        builder.append_null();
+    }
+}
+
+/// The Postgres type of a field tagged with a canonical Arrow extension type, if any.
+pub(crate) fn extension_column_type_postgres(field: &Field) -> Option<ColumnType> {
+    if is_uuid_field(field) {
+        Some(ColumnType::Uuid)
+    } else if is_json_field(field) {
+        Some(ColumnType::Json)
+    } else {
+        None
     }
 }
 
@@ -1806,6 +1944,32 @@ mod tests {
         )
         .expect("Failed to run FromSql");
         assert_eq!(positive_result.wkb, positive_geometry);
+    }
+
+    #[test]
+    fn test_uuid_string_data_type_follows_projected_schema() {
+        let string_list = DataType::List(Arc::new(Field::new_list_field(DataType::Utf8, true)));
+        let utf8 = Field::new("u", DataType::Utf8, true);
+        let large_utf8 = Field::new("u", DataType::LargeUtf8, true);
+        let binary = Field::new("u", DataType::FixedSizeBinary(16), true);
+        let utf8_list = Field::new("u", string_list.clone(), true);
+
+        assert_eq!(
+            uuid_string_data_type(&Type::UUID, Some(&utf8)),
+            Some(DataType::Utf8)
+        );
+        assert_eq!(
+            uuid_string_data_type(&Type::UUID, Some(&large_utf8)),
+            Some(DataType::Utf8)
+        );
+        assert_eq!(uuid_string_data_type(&Type::UUID, Some(&binary)), None);
+        assert_eq!(uuid_string_data_type(&Type::UUID, None), None);
+        assert_eq!(
+            uuid_string_data_type(&Type::UUID_ARRAY, Some(&utf8_list)),
+            Some(string_list)
+        );
+        assert_eq!(uuid_string_data_type(&Type::UUID_ARRAY, Some(&utf8)), None);
+        assert_eq!(uuid_string_data_type(&Type::TEXT, Some(&utf8)), None);
     }
 
     #[test]
