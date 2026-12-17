@@ -11,7 +11,7 @@ use arrow::datatypes::Field;
 use arrow::datatypes::Schema;
 use arrow::datatypes::SchemaRef;
 use arrow_schema::DataType;
-use bb8_postgres::tokio_postgres::types::ToSql;
+use bb8_postgres::tokio_postgres::types::{ToSql, Type};
 use datafusion_table_providers_common::util::handle_unsupported_type_error;
 use datafusion_table_providers_common::util::schema::SchemaValidator;
 use datafusion_table_providers_common::UnsupportedTypeAction;
@@ -466,16 +466,20 @@ impl<'a> AsyncDbConnection<PostgresPooledConnection, &'a (dyn ToSql + Sync)>
         params: &[&'a (dyn ToSql + Sync)],
         projected_schema: Option<SchemaRef>,
     ) -> Result<SendableRecordBatchStream> {
-        // TODO: We should have a way to detect if params have been passed
-        // if they haven't we should use .copy_out instead, because it should be much faster
         ensure!(!self.conn.is_retired(), ConnectionRetiredSnafu);
         let mut guard = QueryGuard(Some(Arc::clone(&self.conn)));
-        let streamable = self
-            .conn
-            .query_raw(sql, params.iter().copied())
-            .await
-            .inspect_err(|_| guard.finish())
-            .context(QuerySnafu)?;
+        let streamable = if params.is_empty() {
+            // There is no parameter, we can hard code the parameter types and pipeline parse, bind and execute
+            // without waiting for Postgres
+            // TODO: we should use .copy_out instead, because it should be much faster
+            self.conn
+                .query_typed_raw(sql, std::iter::empty::<(&(dyn ToSql + Sync), Type)>())
+                .await
+        } else {
+            self.conn.query_raw(sql, params.iter().copied()).await
+        }
+        .inspect_err(|_| guard.finish())
+        .context(QuerySnafu)?;
 
         // chunk the stream into groups of rows
         let mut stream = Box::pin(streamable.fuse().chunks(4_000));
