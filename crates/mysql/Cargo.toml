@@ -9,6 +9,7 @@ description = "DataFusion mysql table provider"
 
 [dependencies]
 arrow = { workspace = true }
+arrow-schema = { workspace = true, features = ["canonical_extension_types"] }
 async-stream = { workspace = true }
 async-trait = { workspace = true }
 bigdecimal = { workspace = true }

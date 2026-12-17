@@ -8,6 +8,7 @@ use arrow::{
     },
     datatypes::{i256, DataType, Date32Type, Field, Schema, SchemaRef, TimeUnit, UInt16Type},
 };
+use arrow_schema::extension::Json;
 use bigdecimal::BigDecimal;
 use bigdecimal::ToPrimitive;
 use chrono::{NaiveDate, NaiveTime, Timelike};
@@ -145,11 +146,12 @@ pub fn rows_to_arrow(rows: &[Row], projected_schema: &Option<SchemaRef>) -> Resu
                 decimal_scale,
             );
 
-            arrow_fields.push(
-                data_type
-                    .clone()
-                    .map(|data_type| Field::new(column_name.clone(), data_type.clone(), true)),
-            );
+            arrow_fields.push(data_type.clone().map(|data_type| {
+                add_extension_type(
+                    Field::new(column_name.clone(), data_type, true),
+                    column_type,
+                )
+            }));
             arrow_columns_builders
                 .push(map_data_type_to_array_builder_optional(data_type.as_ref()));
             mysql_types.push(column_type);
@@ -687,6 +689,15 @@ pub fn rows_to_arrow(rows: &[Row], projected_schema: &Option<SchemaRef>) -> Resu
     }
 
     Ok(batch)
+}
+
+/// Tags `field` with the canonical Arrow extension type matching `column_type`, if any.
+pub(crate) fn add_extension_type(field: Field, column_type: ColumnType) -> Field {
+    if column_type == ColumnType::MYSQL_TYPE_JSON {
+        field.with_extension_type(Json::default())
+    } else {
+        field
+    }
 }
 
 #[allow(clippy::fn_params_excessive_bools)]

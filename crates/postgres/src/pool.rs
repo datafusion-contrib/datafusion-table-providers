@@ -3,6 +3,7 @@ use arrow::datatypes::SchemaRef;
 use datafusion::common::TableReference;
 use std::ops::{Deref, DerefMut};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 use std::{collections::HashMap, path::PathBuf, str::FromStr, sync::Arc};
 
 use async_trait::async_trait;
@@ -189,6 +190,12 @@ async fn configure_session(
     Ok(())
 }
 
+/// Connections returned to the pool more recently than this are handed out again without a
+/// liveness probe, like pgx (1 s), HikariCP (500 ms) and PgBouncer (30 s) do: a server or
+/// middlebox rarely drops a connection that was just in use, and when it closes the socket
+/// `has_broken` catches it.
+const CHECK_OUT_PROBE_IDLE_THRESHOLD: Duration = Duration::from_secs(1);
+
 /// A managed PostgreSQL client and the settings needed to cancel its queries.
 #[derive(Debug)]
 pub struct PooledClient {
@@ -196,6 +203,7 @@ pub struct PooledClient {
     tls: TlsConnector,
     runtime: Handle,
     retired: AtomicBool,
+    returned_at: Instant,
 }
 
 impl PooledClient {
@@ -263,6 +271,7 @@ impl bb8::ManageConnection for ConnectionManager {
             tls: self.tls.clone(),
             runtime: Handle::current(),
             retired: AtomicBool::new(false),
+            returned_at: Instant::now(),
         })
     }
 
@@ -270,11 +279,16 @@ impl bb8::ManageConnection for ConnectionManager {
         &self,
         conn: &mut PooledClient,
     ) -> std::result::Result<(), ConnectionManagerError> {
-        conn.simple_query("").await.map(|_| ())?;
+        if conn.returned_at.elapsed() > CHECK_OUT_PROBE_IDLE_THRESHOLD {
+            conn.simple_query("").await?;
+        }
         Ok(())
     }
 
     fn has_broken(&self, conn: &mut PooledClient) -> bool {
+        // bb8 calls this whenever a connection goes back to the pool, so it is where the idle
+        // period that `is_valid` measures starts.
+        conn.returned_at = Instant::now();
         conn.is_retired() || conn.is_closed()
     }
 }
