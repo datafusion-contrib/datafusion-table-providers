@@ -16,7 +16,7 @@ tokio = { workspace = true, features = ["macros", "fs", "rt-multi-thread"] }
 datafusion-table-providers-adbc = { workspace = true, optional = true }
 datafusion-table-providers-cassandra = { workspace = true, optional = true }
 datafusion-table-providers-clickhouse = { workspace = true, optional = true }
-datafusion-table-providers-duckdb = { workspace = true, optional = true }
+datafusion-table-providers-duckdb = { workspace = true, optional = true, default-features = false }
 datafusion-table-providers-flightsql = { workspace = true, optional = true }
 datafusion-table-providers-mongodb = { workspace = true, optional = true }
 datafusion-table-providers-mssql = { workspace = true, optional = true }
@@ -80,7 +80,8 @@ default = []
 adbc = ["dep:datafusion-table-providers-adbc"]
 cassandra = ["dep:datafusion-table-providers-cassandra"]
 clickhouse = ["dep:datafusion-table-providers-clickhouse"]
-duckdb = ["dep:datafusion-table-providers-duckdb"]
+duckdb = ["dep:datafusion-table-providers-duckdb", "datafusion-table-providers-duckdb/federation"]
+duckdb-bundled = ["duckdb", "datafusion-table-providers-duckdb/duckdb-bundled"]
 flight = ["dep:datafusion-table-providers-flightsql"]
 mongodb = ["dep:datafusion-table-providers-mongodb"]
 mssql = ["dep:datafusion-table-providers-mssql"]
