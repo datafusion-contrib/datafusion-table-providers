@@ -56,7 +56,7 @@ datafusion-physical-expr = { version = "56.0" }
 datafusion-physical-plan = { version = "56.0" }
 datafusion-table-providers = { version = "0.16.0", path = "core" }
 datafusion-table-providers-cassandra = { version = "0.16.0", path = "crates/cassandra" }
-datafusion-table-providers-common = { version = "0.16.0", path = "crates/common" }
+datafusion-table-providers-common = { version = "0.16.0", path = "crates/common", default-features = false }
 datafusion-table-providers-odbc = { version = "0.16.0", path = "crates/odbc" }
 datafusion-table-providers-clickhouse = { version = "0.16.0", path = "crates/clickhouse" }
 datafusion-table-providers-flightsql = { version = "0.16.0", path = "crates/flightsql" }
