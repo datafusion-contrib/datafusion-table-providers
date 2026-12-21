@@ -138,6 +138,26 @@ const SQLITE_DB_BASE_FOLDER_PARAM: &str = "data_directory";
 const SQLITE_ATTACH_DATABASES_PARAM: &str = "attach_databases";
 const SQLITE_BUSY_TIMEOUT_PARAM: &str = "busy_timeout";
 
+/// Strips the `format.` prefix added by DataFusion's SQL `CREATE EXTERNAL TABLE ... OPTIONS (...)`
+/// parser (`parse_options_map`) for unnamespaced keys. Explicit unprefixed keys take precedence
+/// deterministically over `format.`-prefixed equivalents.
+fn normalize_format_options(options: &HashMap<String, String>) -> HashMap<String, String> {
+    let mut normalized = HashMap::with_capacity(options.len());
+    for (key, value) in options {
+        if !key.starts_with("format.") {
+            normalized.insert(key.clone(), value.clone());
+        }
+    }
+    for (key, value) in options {
+        if let Some(stripped) = key.strip_prefix("format.") {
+            normalized
+                .entry(stripped.to_string())
+                .or_insert_with(|| value.clone());
+        }
+    }
+    normalized
+}
+
 impl SqliteTableProviderFactory {
     #[must_use]
     pub fn new() -> Self {
@@ -179,7 +199,8 @@ impl SqliteTableProviderFactory {
         name: &str,
         options: &HashMap<String, String>,
     ) -> Result<String, Error> {
-        let options = util::remove_prefix_from_hashmap_keys(options.clone(), "sqlite_");
+        let options =
+            util::remove_prefix_from_hashmap_keys(normalize_format_options(options), "sqlite_");
 
         let db_base_folder = options
             .get(SQLITE_DB_BASE_FOLDER_PARAM)
@@ -195,6 +216,7 @@ impl SqliteTableProviderFactory {
     }
 
     pub fn sqlite_busy_timeout(&self, options: &HashMap<String, String>) -> Result<Duration> {
+        let options = normalize_format_options(options);
         let busy_timeout = options.get(SQLITE_BUSY_TIMEOUT_PARAM).cloned();
         match busy_timeout {
             Some(busy_timeout) => {
@@ -273,7 +295,7 @@ impl TableProviderFactory for SqliteTableProviderFactory {
         }
 
         let name = cmd.name.clone();
-        let mut options = cmd.options.clone();
+        let mut options = normalize_format_options(&cmd.options);
         let mode = options.remove("mode").unwrap_or_default();
         let mode: Mode = mode.as_str().into();
 
@@ -1326,5 +1348,100 @@ pub(crate) mod tests {
                 .into_iter()
                 .collect::<HashSet<String>>()
         );
+    }
+
+    #[test]
+    fn test_normalize_format_options_unprefixed_precedence() {
+        let opts = HashMap::from([
+            ("format.mode".to_string(), "file".to_string()),
+            ("format.sqlite_file".to_string(), "/tmp/a.db".to_string()),
+            ("format.busy_timeout".to_string(), "2s".to_string()),
+            ("mode".to_string(), "memory".to_string()),
+        ]);
+        let norm = normalize_format_options(&opts);
+        assert_eq!(norm.get("mode").map(String::as_str), Some("memory"));
+        assert_eq!(
+            norm.get("sqlite_file").map(String::as_str),
+            Some("/tmp/a.db")
+        );
+        assert_eq!(norm.get("busy_timeout").map(String::as_str), Some("2s"));
+
+        let factory = SqliteTableProviderFactory::new();
+        assert_eq!(
+            factory
+                .sqlite_file_path("items", &opts)
+                .expect("sqlite_file_path"),
+            "/tmp/a.db"
+        );
+        assert_eq!(
+            factory
+                .sqlite_busy_timeout(&opts)
+                .expect("sqlite_busy_timeout"),
+            Duration::from_secs(2)
+        );
+    }
+
+    #[tokio::test]
+    async fn test_sqlite_create_external_table_sql_reads_file_options() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let db_path = std::env::temp_dir().join(format!(
+            "dtp-sqlite-opt-test-{}-{nanos}.db",
+            std::process::id()
+        ));
+        {
+            let conn = rusqlite::Connection::open(&db_path).expect("open seed db");
+            conn.execute_batch(
+                "CREATE TABLE items (id INTEGER NOT NULL, label TEXT NOT NULL);
+                 INSERT INTO items (id, label) VALUES (42, 'ok');",
+            )
+            .expect("seed rows");
+        }
+
+        let ctx = SessionContext::new();
+        ctx.state_ref().write().table_factories_mut().insert(
+            "SQLITE".to_string(),
+            Arc::new(SqliteTableProviderFactory::new()),
+        );
+        let path_str = db_path.to_string_lossy();
+        let ddl = format!(
+            "CREATE EXTERNAL TABLE items (id BIGINT NOT NULL, label VARCHAR NOT NULL) \
+             STORED AS SQLITE LOCATION '{path_str}' \
+             OPTIONS ('sqlite_file' '{path_str}', 'mode' 'file')"
+        );
+        ctx.sql(&ddl)
+            .await
+            .expect("plan ddl")
+            .collect()
+            .await
+            .expect("exec ddl");
+
+        let batches = ctx
+            .sql("SELECT id, label FROM items")
+            .await
+            .expect("plan select")
+            .collect()
+            .await
+            .expect("exec select");
+        let total_rows: usize = batches.iter().map(RecordBatch::num_rows).sum();
+        assert_eq!(total_rows, 1, "expected seeded row from file-backed SQLite");
+        let ids = batches[0]
+            .column(0)
+            .as_any()
+            .downcast_ref::<Int64Array>()
+            .expect("id col");
+        let labels = batches[0]
+            .column(1)
+            .as_any()
+            .downcast_ref::<StringArray>()
+            .expect("label col");
+        assert_eq!(ids.value(0), 42);
+        assert_eq!(labels.value(0), "ok");
+
+        let _ = std::fs::remove_file(&db_path);
+        let _ = std::fs::remove_file(db_path.with_extension("db-wal"));
+        let _ = std::fs::remove_file(db_path.with_extension("db-shm"));
     }
 }
