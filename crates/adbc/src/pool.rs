@@ -345,4 +345,58 @@ mod test {
         conn.query_arrow("SELECT * FROM test", &[], None)
             .expect("Query should succeed");
     }
+
+    #[test]
+    fn last_adbc_error_classifies_auth_and_general_errors() {
+        let tracker = LastAdbcError::default();
+        let start = tracker.current_seq();
+        assert!(tracker.latest_since(start).is_none());
+
+        tracker.record("UNAUTHENTICATED: bad password".to_string());
+        let r2d2_err = r2d2::Pool::builder()
+            .connection_timeout(std::time::Duration::from_millis(1))
+            .build_unchecked(AlwaysFailManager)
+            .get()
+            .unwrap_err();
+        let err = map_adbc_pool_error(r2d2_err, &tracker, start);
+        assert!(
+            matches!(err, Error::InvalidCredentials { .. }),
+            "got {err:?}"
+        );
+        assert!(err.to_string().contains("Authentication failed"));
+
+        let start2 = tracker.current_seq();
+        tracker.record("connection refused".to_string());
+        let r2d2_err2 = r2d2::Pool::builder()
+            .connection_timeout(std::time::Duration::from_millis(1))
+            .build_unchecked(AlwaysFailManager)
+            .get()
+            .unwrap_err();
+        let err2 = map_adbc_pool_error(r2d2_err2, &tracker, start2);
+        assert!(
+            matches!(err2, Error::ConnectionAcquireError { .. }),
+            "got {err2:?}"
+        );
+        assert!(err2.to_string().contains("connection refused"));
+    }
+
+    #[derive(Debug)]
+    struct AlwaysFailManager;
+
+    impl r2d2::ManageConnection for AlwaysFailManager {
+        type Connection = ();
+        type Error = std::io::Error;
+
+        fn connect(&self) -> std::result::Result<(), Self::Error> {
+            Err(std::io::Error::other("fail"))
+        }
+
+        fn is_valid(&self, _conn: &mut Self::Connection) -> std::result::Result<(), Self::Error> {
+            Ok(())
+        }
+
+        fn has_broken(&self, _conn: &mut Self::Connection) -> bool {
+            false
+        }
+    }
 }

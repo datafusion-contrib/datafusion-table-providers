@@ -15,6 +15,9 @@ type PoolResult<T, E = Box<dyn std::error::Error + Send + Sync>> = std::result::
 
 #[derive(Debug, Snafu)]
 pub enum Error {
+    #[snafu(display("Authentication failed. Verify username and password.\n{message}"))]
+    InvalidUsernameOrPassword { message: String },
+
     #[snafu(display("ClickHouse connection failed. {source}"))]
     ConnectionError { source: clickhouse::error::Error },
 
@@ -23,6 +26,20 @@ pub enum Error {
 
     #[snafu(display("Invalid value for parameter {parameter_name}. Ensure the value is valid for parameter {parameter_name}"))]
     InvalidParameterError { parameter_name: String },
+}
+
+pub fn map_clickhouse_error(err: clickhouse::error::Error) -> Error {
+    let message = err.to_string();
+    let lower = message.to_lowercase();
+    if lower.contains("authentication failed")
+        || lower.contains("code: 516")
+        || lower.contains("401 unauthorized")
+        || lower.contains("403 forbidden")
+    {
+        Error::InvalidUsernameOrPassword { message }
+    } else {
+        Error::ConnectionError { source: err }
+    }
 }
 
 #[derive(Clone)]
@@ -153,5 +170,31 @@ impl DbConnectionPool<Client, ()> for ClickHouseConnectionPool {
 
     fn join_push_down(&self) -> JoinPushDown {
         self.join_push_down.clone()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn map_clickhouse_error_classifies_auth_errors() {
+        let auth = map_clickhouse_error(clickhouse::error::Error::BadResponse(
+            "Code: 516. DB::Exception: default: Authentication failed: password is incorrect"
+                .to_string(),
+        ));
+        assert!(
+            matches!(auth, Error::InvalidUsernameOrPassword { .. }),
+            "got {auth:?}"
+        );
+        assert!(auth.to_string().contains("Authentication failed"));
+
+        let other = map_clickhouse_error(clickhouse::error::Error::BadResponse(
+            "Code: 60. Table does not exist".to_string(),
+        ));
+        assert!(
+            matches!(other, Error::ConnectionError { .. }),
+            "got {other:?}"
+        );
     }
 }

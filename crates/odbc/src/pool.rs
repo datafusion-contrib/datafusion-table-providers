@@ -33,6 +33,10 @@ use std::{
     sync::{Arc, LazyLock},
 };
 
+fn is_odbc_auth_state(state: [u8; 5]) -> bool {
+    state == *b"28000"
+}
+
 static ENV: LazyLock<Environment> = LazyLock::new(|| unsafe {
     // Enable connection pooling. Let driver decide wether the attributes of two connection
     // are similar enough to change the attributes of a pooled one, to fit the requested
@@ -153,7 +157,7 @@ where
                 let is_auth = matches!(
                     &e,
                     arrow_odbc::odbc_api::Error::Diagnostics { record, .. }
-                        if record.state.0 == *b"28000"
+                        if is_odbc_auth_state(record.state.0)
                 );
                 if is_auth {
                     Box::new(Error::InvalidUsernameOrPassword {
@@ -175,5 +179,16 @@ where
 
     fn join_push_down(&self) -> JoinPushDown {
         JoinPushDown::AllowedFor(self.connection_id.clone())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detects_odbc_auth_sqlstate() {
+        assert!(is_odbc_auth_state(*b"28000"));
+        assert!(!is_odbc_auth_state(*b"08001"));
     }
 }

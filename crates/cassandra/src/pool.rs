@@ -180,6 +180,13 @@ impl std::fmt::Debug for CassandraConnectionPool {
     }
 }
 
+fn is_cassandra_auth_error(message: &str) -> bool {
+    let lower = message.to_lowercase();
+    lower.contains("authentication")
+        || lower.contains("bad credentials")
+        || lower.contains("invalid credentials")
+}
+
 impl CassandraConnectionPool {
     /// Creates a new `CassandraConnectionPool`.
     ///
@@ -204,11 +211,7 @@ impl CassandraConnectionPool {
             .build()
             .await
             .map_err(|e| {
-                let msg = e.to_string().to_lowercase();
-                if msg.contains("authentication")
-                    || msg.contains("bad credentials")
-                    || msg.contains("invalid credentials")
-                {
+                if is_cassandra_auth_error(&e.to_string()) {
                     Error::InvalidUsernameOrPassword {
                         source: Box::new(e),
                     }
@@ -346,5 +349,12 @@ mod tests {
         assert_eq!(with_default_port("::1", 9042), "[::1]:9042");
         assert_eq!(with_default_port("[::1]", 9042), "[::1]:9042");
         assert_eq!(with_default_port("[::1]:9043", 9042), "[::1]:9043");
+    }
+
+    #[test]
+    fn classifies_cassandra_auth_errors() {
+        assert!(is_cassandra_auth_error("Authentication error: Bad credentials"));
+        assert!(is_cassandra_auth_error("Invalid credentials"));
+        assert!(!is_cassandra_auth_error("connection refused"));
     }
 }
