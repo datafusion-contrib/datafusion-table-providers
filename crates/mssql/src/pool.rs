@@ -9,6 +9,9 @@ use snafu::prelude::*;
 use tiberius::{AuthMethod, Config, EncryptionLevel};
 
 use datafusion_table_providers_common::sql::db_connection_pool::{
+    bb8_util::{
+        acquire_conn as acquire_bb8_conn, AcquireError, ConnectFailure, LastConnectError,
+    },
     dbconnection::{DbConnection, TableSchemas},
     DbConnectionPool, JoinPushDown,
 };
@@ -59,63 +62,6 @@ pub enum Error {
 }
 
 pub type Result<T, E = Error> = std::result::Result<T, E>;
-
-#[derive(Debug)]
-struct ConnectFailure {
-    message: String,
-    is_auth_error: bool,
-}
-
-#[derive(Debug)]
-struct LastConnectError {
-    state: std::sync::Mutex<Option<(u64, ConnectFailure)>>,
-    seq: std::sync::atomic::AtomicU64,
-    notify: tokio::sync::Notify,
-}
-
-impl Default for LastConnectError {
-    fn default() -> Self {
-        Self {
-            state: std::sync::Mutex::new(None),
-            seq: std::sync::atomic::AtomicU64::new(0),
-            notify: tokio::sync::Notify::new(),
-        }
-    }
-}
-
-impl LastConnectError {
-    fn current_seq(&self) -> u64 {
-        self.seq.load(std::sync::atomic::Ordering::Acquire)
-    }
-
-    fn record(&self, message: String, is_auth_error: bool) {
-        let next = self.seq.fetch_add(1, std::sync::atomic::Ordering::AcqRel) + 1;
-        if let Ok(mut guard) = self.state.lock() {
-            *guard = Some((next, ConnectFailure { message, is_auth_error }));
-        }
-        self.notify.notify_waiters();
-    }
-
-    fn latest_since(&self, start_seq: u64) -> Option<ConnectFailure> {
-        let guard = self.state.lock().ok()?;
-        guard.as_ref().filter(|(seq, _)| *seq > start_seq).map(|(_, f)| {
-            ConnectFailure {
-                message: f.message.clone(),
-                is_auth_error: f.is_auth_error,
-            }
-        })
-    }
-
-    async fn wait_since(&self, start_seq: u64) -> ConnectFailure {
-        loop {
-            let notified = self.notify.notified();
-            if let Some(failure) = self.latest_since(start_seq) {
-                return failure;
-            }
-            notified.await;
-        }
-    }
-}
 
 /// Wrapper around `bb8_tiberius::ConnectionManager` that records `connect()` failures
 /// so callers wake up immediately with the real error (including `LOGIN_FAILED`)
@@ -169,21 +115,12 @@ async fn acquire_conn(
     pool: &bb8::Pool<TrackingMsSqlManager>,
     last_error: &LastConnectError,
 ) -> Result<MsSqlPooledConnection> {
-    let start_seq = last_error.current_seq();
-    tokio::select! {
-        res = pool.get_owned() => match res {
-            Ok(conn) => Ok(conn),
-            Err(bb8::RunError::TimedOut) => {
-                if let Some(failure) = last_error.latest_since(start_seq) {
-                    Err(map_connect_failure(failure))
-                } else {
-                    Err(Error::PoolRunError { source: bb8::RunError::TimedOut })
-                }
-            }
-            Err(e) => Err(Error::PoolRunError { source: e }),
-        },
-        failure = last_error.wait_since(start_seq) => Err(map_connect_failure(failure)),
-    }
+    acquire_bb8_conn(pool, last_error)
+        .await
+        .map_err(|err| match err {
+            AcquireError::Connect(failure) => map_connect_failure(failure),
+            AcquireError::Pool(source) => Error::PoolRunError { source },
+        })
 }
 
 /// A pool of connections to Microsoft SQL Server.
