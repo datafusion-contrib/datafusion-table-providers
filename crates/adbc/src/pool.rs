@@ -16,7 +16,7 @@ use async_trait::async_trait;
 use r2d2_adbc::AdbcConnectionManager;
 use secrecy::{ExposeSecret, SecretString};
 use sha2::{Digest, Sha256};
-use snafu::{prelude::*, ResultExt};
+use snafu::prelude::*;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -36,10 +36,76 @@ pub enum Error {
     #[snafu(display("ADBC Connection failed to execute.\n{source}"))]
     ConnectionExecutionError { source: adbc_core::error::Error },
 
+    #[snafu(display("Authentication failed. Verify username and password.\n{message}"))]
+    InvalidCredentials { message: String },
+
+    #[snafu(display("ADBC connection failed.\n{message}"))]
+    ConnectionAcquireError { message: String },
+
     #[snafu(display(
         "ADBC connection failed.\n{source}\nAdjust the connection pool parameters or sufficient capacity."
     ))]
     ConnectionPoolError { source: r2d2::Error },
+}
+
+#[derive(Debug, Default)]
+struct LastAdbcError {
+    state: std::sync::Mutex<Option<(u64, String)>>,
+    seq: std::sync::atomic::AtomicU64,
+}
+
+impl LastAdbcError {
+    fn current_seq(&self) -> u64 {
+        self.seq.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    fn record(&self, message: String) {
+        let next = self.seq.fetch_add(1, std::sync::atomic::Ordering::AcqRel) + 1;
+        if let Ok(mut guard) = self.state.lock() {
+            *guard = Some((next, message));
+        }
+    }
+
+    fn latest_since(&self, start_seq: u64) -> Option<String> {
+        let guard = self.state.lock().ok()?;
+        guard
+            .as_ref()
+            .filter(|(seq, _)| *seq > start_seq)
+            .map(|(_, msg)| msg.clone())
+    }
+}
+
+#[derive(Debug)]
+struct AdbcErrorHandler {
+    last_error: Arc<LastAdbcError>,
+}
+
+impl r2d2::HandleError<r2d2_adbc::AdbcError> for AdbcErrorHandler {
+    fn handle_error(&self, error: r2d2_adbc::AdbcError) {
+        tracing::debug!("ADBC pool error: {error}");
+        self.last_error.record(error.to_string());
+    }
+}
+
+fn map_adbc_pool_error(
+    err: r2d2::Error,
+    last_error: &LastAdbcError,
+    start_seq: u64,
+) -> Error {
+    if let Some(message) = last_error.latest_since(start_seq) {
+        let lower = message.to_lowercase();
+        if lower.contains("unauthenticated")
+            || lower.contains("authentication failed")
+            || lower.contains("invalid credentials")
+            || lower.contains("28p01")
+            || lower.contains("28000")
+            || lower.contains("1045")
+        {
+            return Error::InvalidCredentials { message };
+        }
+        return Error::ConnectionAcquireError { message };
+    }
+    Error::ConnectionPoolError { source: err }
 }
 
 pub struct AdbcConnectionPoolBuilder<D>
@@ -129,8 +195,17 @@ where
         } else {
             manager = AdbcConnectionManager::new(database);
         }
-        let pool = Arc::new(pool_builder.build(manager).context(ConnectionPoolSnafu)?);
-        Ok(ADBCPool { pool })
+        let last_error = Arc::new(LastAdbcError::default());
+        let start_seq = last_error.current_seq();
+        let pool = Arc::new(
+            pool_builder
+                .error_handler(Box::new(AdbcErrorHandler {
+                    last_error: Arc::clone(&last_error),
+                }))
+                .build(manager)
+                .map_err(|e| map_adbc_pool_error(e, &last_error, start_seq))?,
+        );
+        Ok(ADBCPool { pool, last_error })
     }
 }
 
@@ -141,6 +216,7 @@ where
     D::ConnectionType: Connection + Send + Sync,
 {
     pool: Arc<r2d2::Pool<AdbcConnectionManager<D>>>,
+    last_error: Arc<LastAdbcError>,
 }
 
 impl<D> std::fmt::Debug for ADBCPool<D>
@@ -173,8 +249,10 @@ where
     ) -> Result<Box<dyn DbConnection<r2d2::PooledConnection<AdbcConnectionManager<D>>, RecordBatch>>>
     {
         let pool = Arc::clone(&self.pool);
-        let conn: r2d2::PooledConnection<AdbcConnectionManager<D>> =
-            pool.get().context(ConnectionPoolSnafu)?;
+        let start_seq = self.last_error.current_seq();
+        let conn: r2d2::PooledConnection<AdbcConnectionManager<D>> = pool
+            .get()
+            .map_err(|e| map_adbc_pool_error(e, &self.last_error, start_seq))?;
 
         Ok(Box::new(AdbcDbConnection::new(conn)))
     }
@@ -192,15 +270,17 @@ where
     ) -> Result<Box<dyn DbConnection<r2d2::PooledConnection<AdbcConnectionManager<D>>, RecordBatch>>>
     {
         let pool = Arc::clone(&self.pool);
+        let last_error = Arc::clone(&self.last_error);
 
         let connect = async move || -> Result<
             Box<dyn DbConnection<r2d2::PooledConnection<AdbcConnectionManager<D>>, RecordBatch>>,
         > {
+            let start_seq = last_error.current_seq();
             let conn: r2d2::PooledConnection<AdbcConnectionManager<D>> =
                 tokio::task::spawn_blocking(move || pool.get())
                     .await
                     .map_err(|e| Box::new(e) as Box<dyn std::error::Error + Send + Sync>)?
-                    .context(ConnectionPoolSnafu)?;
+                    .map_err(|e| map_adbc_pool_error(e, &last_error, start_seq))?;
 
             Ok(Box::new(AdbcDbConnection::new(conn))
                 as Box<

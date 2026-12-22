@@ -23,6 +23,11 @@ const DEFAULT_PORT: u16 = 9042;
 
 #[derive(Debug, Snafu)]
 pub enum Error {
+    #[snafu(display("Authentication failed. Verify username and password.\n{source}"))]
+    InvalidUsernameOrPassword {
+        source: Box<scylla::errors::NewSessionError>,
+    },
+
     #[snafu(display("Failed to connect to Cassandra: {source}"))]
     Connection {
         source: Box<scylla::errors::NewSessionError>,
@@ -198,8 +203,20 @@ impl CassandraConnectionPool {
             .session_builder()
             .build()
             .await
-            .map_err(|e| Error::Connection {
-                source: Box::new(e),
+            .map_err(|e| {
+                let msg = e.to_string().to_lowercase();
+                if msg.contains("authentication")
+                    || msg.contains("bad credentials")
+                    || msg.contains("invalid credentials")
+                {
+                    Error::InvalidUsernameOrPassword {
+                        source: Box::new(e),
+                    }
+                } else {
+                    Error::Connection {
+                        source: Box::new(e),
+                    }
+                }
             })?;
 
         Ok(Self::from_session(Arc::new(session)))

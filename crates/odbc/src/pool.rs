@@ -54,6 +54,9 @@ pub enum Error {
     #[snafu(display("Missing ODBC connection string parameter: odbc_connection_string"))]
     MissingConnectionString {},
 
+    #[snafu(display("Authentication failed. Verify username and password.\n{message}"))]
+    InvalidUsernameOrPassword { message: String },
+
     #[snafu(display("Invalid parameter: {parameter_name}"))]
     InvalidParameterError { parameter_name: String },
 }
@@ -145,7 +148,21 @@ where
                 )
             })
             .await
-            .map_err(|e| Box::new(e) as Box<dyn std::error::Error + Send + Sync>)??;
+            .map_err(|e| Box::new(e) as Box<dyn std::error::Error + Send + Sync>)?
+            .map_err(|e| {
+                let is_auth = matches!(
+                    &e,
+                    arrow_odbc::odbc_api::Error::Diagnostics { record, .. }
+                        if record.state.0 == *b"28000"
+                );
+                if is_auth {
+                    Box::new(Error::InvalidUsernameOrPassword {
+                        message: e.to_string(),
+                    }) as Box<dyn std::error::Error + Send + Sync>
+                } else {
+                    Box::new(e) as Box<dyn std::error::Error + Send + Sync>
+                }
+            })?;
 
             Ok(Box::new(ODBCConnection {
                 conn: Arc::new(cxn.into()),
