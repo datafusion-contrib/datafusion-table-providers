@@ -1643,3 +1643,90 @@ async fn test_postgres_io_runtime_segregation() {
 
     io_runtime.shutdown_background();
 }
+
+#[tokio::test]
+async fn test_postgres_post_mount_password_invalidation_fails_fast() {
+    let port = {
+        let mut guard = lock_container_manager();
+        let container_manager = guard.as_mut().unwrap();
+        container_manager
+            .start_container(common::start_postgres_docker_container)
+            .await;
+        container_manager.port
+    };
+
+    let admin_pool = common::get_postgres_connection_pool(port)
+        .await
+        .expect("admin pool created");
+    let admin_conn = admin_pool.connect_direct().await.expect("admin conn");
+
+    let role = "it_rotate_user";
+    let initial_pw = "initial-rotate-pw";
+    let rotated_pw = "rotated-broken-pw";
+    let _ = admin_conn
+        .conn
+        .batch_execute(&format!("DROP ROLE IF EXISTS {role};"))
+        .await;
+    admin_conn
+        .conn
+        .batch_execute(&format!("CREATE ROLE {role} LOGIN PASSWORD '{initial_pw}';"))
+        .await
+        .expect("create role");
+
+    let mut params = common::get_pg_params(port);
+    params.insert("pg_user".to_string(), role.to_string());
+    params.insert("pg_pass".to_string(), initial_pw.to_string());
+    let user_pool = PostgresConnectionPool::new(
+        datafusion_table_providers::util::secrets::to_secret_map(params),
+    )
+    .await
+    .expect("user pool created");
+
+    // Verify pool works normally before credential rotation.
+    {
+        let conn = user_pool.connect_direct().await.expect("initial connect");
+        conn.conn
+            .simple_query("SELECT 1")
+            .await
+            .expect("initial SELECT 1");
+    }
+
+    // Rotate password and terminate existing pooled sessions so bb8 must re-authenticate.
+    admin_conn
+        .conn
+        .batch_execute(&format!(
+            "ALTER ROLE {role} WITH PASSWORD '{rotated_pw}'; \
+             SELECT pg_terminate_backend(pid) FROM pg_stat_activity \
+             WHERE usename = '{role}' AND pid <> pg_backend_pid();"
+        ))
+        .await
+        .expect("rotate password and terminate sessions");
+
+    let err = match tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        user_pool.connect_direct(),
+    )
+    .await
+    .expect("post-mount auth failure must fail fast without 30s bb8 timeout")
+    {
+        Ok(_) => panic!("connect_direct must fail after password rotation"),
+        Err(e) => e,
+    };
+
+    assert!(
+        matches!(
+            err,
+            datafusion_table_providers::sql::db_connection_pool::postgrespool::Error::InvalidCredentials { .. }
+        ),
+        "expected InvalidCredentials, got {err:?}"
+    );
+    assert!(
+        err.to_string().contains("Authentication failed"),
+        "expected auth message, got: {err}"
+    );
+
+    let _ = admin_conn
+        .conn
+        .batch_execute(&format!("DROP ROLE IF EXISTS {role};"))
+        .await;
+}

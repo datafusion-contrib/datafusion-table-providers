@@ -20,7 +20,7 @@ use crate::arrow_sql_gen::{self, infer_schema, map_sql_server_type_to_arrow, row
 use crate::dialect::rewrite_sql;
 
 /// The type of the pooled SQL Server connections.
-pub type MsSqlPooledConnection = bb8::PooledConnection<'static, bb8_tiberius::ConnectionManager>;
+pub type MsSqlPooledConnection = bb8::PooledConnection<'static, crate::pool::TrackingMsSqlManager>;
 
 /// The type of the SQL parameters of [`MsSqlConnection`].
 pub type MsSqlParameter = ColumnData<'static>;

@@ -32,7 +32,7 @@ sea-query = { workspace = true, features = ["backend-postgres", "postgres-array"
 secrecy = { workspace = true }
 serde_json = { workspace = true }
 snafu = { workspace = true }
-tokio = { workspace = true, features = ["macros", "fs"] }
+tokio = { workspace = true, features = ["macros", "fs", "sync"] }
 tokio-postgres = { version = "0.7", features = ["with-chrono-0_4", "with-uuid-1", "with-serde_json-1", "with-geo-types-0_7"] }
 tracing = { workspace = true }
 uuid = { version = "1.18" }

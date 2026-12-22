@@ -1001,3 +1001,99 @@ async fn test_mssql_constraints_are_validated() {
     let err = result.expect_err("duplicate keys in a batch must be rejected");
     assert!(err.to_string().contains("onstraint"), "{err}");
 }
+
+#[tokio::test]
+async fn test_mssql_post_mount_password_invalidation_fails_fast() {
+    let port = common::ensure_mssql_container().await;
+    let admin_pool = common::get_mssql_connection_pool().await;
+    let admin_conn = admin_pool.connect_direct().await.expect("admin conn");
+
+    let login = "it_rotate_user";
+    let initial_pw = "Initial-Rotate-Pw1!";
+    let rotated_pw = "Rotated-Broken-Pw2!";
+    let _ = admin_conn
+        .execute_raw(
+            &format!("IF EXISTS (SELECT 1 FROM sys.server_principals WHERE name = N'{login}') DROP LOGIN [{login}]"),
+            &[],
+        )
+        .await;
+    admin_conn
+        .execute_raw(
+            &format!(
+                "CREATE LOGIN [{login}] WITH PASSWORD = N'{initial_pw}', CHECK_POLICY = OFF; \
+                 CREATE USER [{login}] FOR LOGIN [{login}];"
+            ),
+            &[],
+        )
+        .await
+        .expect("create login and user");
+
+    let mut params = common::get_mssql_params(port, Some(common::MSSQL_DATABASE));
+    params.insert(
+        "mssql_user".to_string(),
+        secrecy::SecretString::from(login.to_string()),
+    );
+    params.insert(
+        "mssql_password".to_string(),
+        secrecy::SecretString::from(initial_pw.to_string()),
+    );
+    let user_pool = MsSqlConnectionPool::new(params)
+        .await
+        .expect("user pool created");
+
+    // Verify pool works normally before credential rotation.
+    {
+        let conn = user_pool.connect_direct().await.expect("initial connect");
+        conn.execute_raw("SELECT 1", &[])
+            .await
+            .expect("initial SELECT 1");
+    }
+
+    // Rotate password and kill existing sessions for the login so bb8 must re-authenticate.
+    admin_conn
+        .execute_raw(
+            &format!(
+                "ALTER LOGIN [{login}] WITH PASSWORD = N'{rotated_pw}'; \
+                 DECLARE @kill varchar(8000) = ''; \
+                 SELECT @kill = @kill + 'KILL ' + CONVERT(varchar(5), session_id) + ';' \
+                 FROM sys.dm_exec_sessions WHERE login_name = N'{login}'; \
+                 EXEC(@kill);"
+            ),
+            &[],
+        )
+        .await
+        .expect("rotate password and kill sessions");
+
+    let err = match tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        user_pool.connect_direct(),
+    )
+    .await
+    .expect("post-mount auth failure must fail fast without 30s bb8 timeout")
+    {
+        Ok(_) => panic!("connect_direct must fail after password rotation"),
+        Err(e) => e,
+    };
+
+    assert!(
+        matches!(
+            err,
+            datafusion_table_providers::sql::db_connection_pool::mssqlpool::Error::InvalidCredentials { .. }
+        ),
+        "expected InvalidCredentials, got {err:?}"
+    );
+    assert!(
+        err.to_string().contains("Authentication failed"),
+        "expected auth message, got: {err}"
+    );
+
+    let _ = admin_conn
+        .execute_raw(
+            &format!(
+                "IF EXISTS (SELECT 1 FROM sys.database_principals WHERE name = N'{login}') DROP USER [{login}]; \
+                 IF EXISTS (SELECT 1 FROM sys.server_principals WHERE name = N'{login}') DROP LOGIN [{login}];"
+            ),
+            &[],
+        )
+        .await;
+}
