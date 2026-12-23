@@ -161,14 +161,17 @@ impl ConnectionManager {
 /// additionally renders nested string fields that hold valid JSON inline (unescaped)
 /// rather than as escaped string literals, so the decoded values match their schema.
 ///
-/// These parameters only exist on Redshift, so rather than spend a `SELECT version()`
-/// round-trip detecting the variant we apply them optimistically and treat vanilla
-/// PostgreSQL's "unrecognized configuration parameter" error (`SQLSTATE 42704`) as a
-/// no-op. The `SET`s run outside a transaction, so a failure leaves the connection
-/// usable.
+/// These parameters only exist on Redshift. Vanilla PostgreSQL rejects them and logs an
+/// `ERROR` in the server log for every connection, so they are sent only when the
+/// `redshift` cargo feature is enabled (it is off by default). Without the feature this
+/// is a no-op.
+///
+/// The `SET`s run outside a transaction. `SQLSTATE 42704` is still tolerated so a
+/// feature-enabled build keeps working against a server that lacks the parameters.
 ///
 /// See <https://docs.aws.amazon.com/redshift/latest/dg/r_json_serialization_enable.html>
 /// and <https://docs.aws.amazon.com/redshift/latest/dg/r_json_serialization_parse_nested_strings.html>.
+#[cfg(feature = "redshift")]
 async fn configure_session(
     client: &tokio_postgres::Client,
 ) -> std::result::Result<(), ConnectionManagerError> {
@@ -179,14 +182,19 @@ async fn configure_session(
         )
         .await
     {
-        // Vanilla PostgreSQL rejects these unknown parameters with `undefined_object`
-        // (42704); that just means "not Redshift", so ignore it. Anything else is real.
         if e.code() == Some(&tokio_postgres::error::SqlState::UNDEFINED_OBJECT) {
             return Ok(());
         }
         return Err(e.into());
     }
 
+    Ok(())
+}
+
+#[cfg(not(feature = "redshift"))]
+async fn configure_session(
+    _client: &tokio_postgres::Client,
+) -> std::result::Result<(), ConnectionManagerError> {
     Ok(())
 }
 

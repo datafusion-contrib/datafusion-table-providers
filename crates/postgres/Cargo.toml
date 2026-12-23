@@ -39,6 +39,9 @@ uuid = { version = "1.18" }
 
 [features]
 default = ["federation"]
+# Sends Redshift-only session SETs (json_serialization_*) on every new connection.
+# Off by default: vanilla PostgreSQL rejects them and logs an ERROR per connection.
+redshift = []
 federation = ["dep:datafusion-federation", "datafusion-table-providers-common/federation"]
 
 [dev-dependencies]

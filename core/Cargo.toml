@@ -87,6 +87,7 @@ mssql = ["dep:datafusion-table-providers-mssql"]
 mysql = ["dep:datafusion-table-providers-mysql"]
 odbc = ["dep:datafusion-table-providers-odbc"]
 postgres = ["dep:datafusion-table-providers-postgres"]
+postgres-redshift = ["postgres", "datafusion-table-providers-postgres?/redshift"]
 sqlite = ["dep:datafusion-table-providers-sqlite"]
 oracle = ["dep:datafusion-table-providers-oracle"]
 
