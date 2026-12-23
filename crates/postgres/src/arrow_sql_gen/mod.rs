@@ -138,6 +138,16 @@ const DEFAULT_NUMERIC_PRECISION: u8 = schema::DEFAULT_NUMERIC_PRECISION;
 /// is pinned rather than inferred from the first row.
 const DEFAULT_UNCONSTRAINED_NUMERIC_SCALE: u32 = schema::DEFAULT_NUMERIC_SCALE as u32;
 
+/// Returns a `character(n)` (`bpchar`) value without the padding Postgres adds to it.
+///
+/// Postgres pads a `character(n)` value with spaces (U+0020) and treats trailing spaces as
+/// insignificant when it compares one, but keeps every other trailing character, so
+/// `E'AB\t'::char(5) = 'AB'` is false. Only spaces are removed here, so a value read back
+/// compares as Postgres compares it.
+fn strip_bpchar_padding(value: &str) -> &str {
+    value.trim_end_matches(' ')
+}
+
 /// Returns the `Decimal128` mantissa representing `value` in a column of scale `dest_scale`,
 /// without losing precision.
 ///
@@ -473,7 +483,7 @@ pub fn rows_to_arrow(rows: &[Row], projected_schema: &Option<SchemaRef>) -> Resu
                     })?;
 
                     match v {
-                        Some(v) => builder.append_value(v.trim_end()),
+                        Some(v) => builder.append_value(strip_bpchar_padding(v)),
                         None => builder.append_null(),
                     }
                 }
@@ -1720,6 +1730,42 @@ mod tests {
         assert_eq!(negative_result.day, negative_day);
         assert_eq!(negative_result.time, negative_time);
         assert_eq!(negative_result.month, negative_month);
+    }
+
+    /// Postgres pads a `character(n)` value with spaces and ignores trailing spaces when it
+    /// compares one, but no other trailing whitespace: `'AB\t'::char(5) = 'AB'` is false. A read
+    /// must remove the same characters, or a filter evaluated after the read and the same filter
+    /// evaluated by Postgres select different rows.
+    #[test]
+    fn test_bpchar_padding_strips_trailing_spaces_only() {
+        assert_eq!(strip_bpchar_padding("AB   "), "AB");
+        assert_eq!(strip_bpchar_padding("AB"), "AB");
+        assert_eq!(strip_bpchar_padding("     "), "");
+        assert_eq!(
+            strip_bpchar_padding(" AB  "),
+            " AB",
+            "leading spaces are data"
+        );
+        assert_eq!(
+            strip_bpchar_padding("AB\t  "),
+            "AB\t",
+            "a trailing tab is kept"
+        );
+        assert_eq!(
+            strip_bpchar_padding("AB\n "),
+            "AB\n",
+            "a trailing newline is kept"
+        );
+        assert_eq!(
+            strip_bpchar_padding("AB\u{a0} "),
+            "AB\u{a0}",
+            "a trailing no-break space is kept"
+        );
+        assert_eq!(
+            strip_bpchar_padding("A \tB  "),
+            "A \tB",
+            "inner whitespace is data"
+        );
     }
 
     #[test]
