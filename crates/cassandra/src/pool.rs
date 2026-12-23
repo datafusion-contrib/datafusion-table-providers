@@ -23,6 +23,11 @@ const DEFAULT_PORT: u16 = 9042;
 
 #[derive(Debug, Snafu)]
 pub enum Error {
+    #[snafu(display("Authentication failed. Verify username and password.\n{source}"))]
+    InvalidUsernameOrPassword {
+        source: Box<scylla::errors::NewSessionError>,
+    },
+
     #[snafu(display("Failed to connect to Cassandra: {source}"))]
     Connection {
         source: Box<scylla::errors::NewSessionError>,
@@ -175,6 +180,13 @@ impl std::fmt::Debug for CassandraConnectionPool {
     }
 }
 
+fn is_cassandra_auth_error(message: &str) -> bool {
+    let lower = message.to_lowercase();
+    lower.contains("authentication")
+        || lower.contains("bad credentials")
+        || lower.contains("invalid credentials")
+}
+
 impl CassandraConnectionPool {
     /// Creates a new `CassandraConnectionPool`.
     ///
@@ -194,13 +206,17 @@ impl CassandraConnectionPool {
     /// Returns an error if the parameters are invalid or the cluster cannot be reached.
     pub async fn new(params: HashMap<String, SecretString>) -> PoolResult<Self> {
         let config = CassandraConfig::from_params(&params)?;
-        let session = config
-            .session_builder()
-            .build()
-            .await
-            .map_err(|e| Error::Connection {
-                source: Box::new(e),
-            })?;
+        let session = config.session_builder().build().await.map_err(|e| {
+            if is_cassandra_auth_error(&e.to_string()) {
+                Error::InvalidUsernameOrPassword {
+                    source: Box::new(e),
+                }
+            } else {
+                Error::Connection {
+                    source: Box::new(e),
+                }
+            }
+        })?;
 
         Ok(Self::from_session(Arc::new(session)))
     }
@@ -329,5 +345,14 @@ mod tests {
         assert_eq!(with_default_port("::1", 9042), "[::1]:9042");
         assert_eq!(with_default_port("[::1]", 9042), "[::1]:9042");
         assert_eq!(with_default_port("[::1]:9043", 9042), "[::1]:9043");
+    }
+
+    #[test]
+    fn classifies_cassandra_auth_errors() {
+        assert!(is_cassandra_auth_error(
+            "Authentication error: Bad credentials"
+        ));
+        assert!(is_cassandra_auth_error("Invalid credentials"));
+        assert!(!is_cassandra_auth_error("connection refused"));
     }
 }

@@ -3,6 +3,9 @@ use dbconnection::DbConnection;
 use secrecy::SecretString;
 use std::sync::Arc;
 
+#[cfg(feature = "bb8")]
+pub mod bb8_util;
+
 pub mod dbconnection;
 
 pub mod runtime;

@@ -19,7 +19,7 @@ byteorder = "1.5"
 chrono = { workspace = true }
 datafusion = { workspace = true, default-features = false, features = ["sql"] }
 datafusion-federation = { workspace = true, features = ["sql"], optional = true }
-datafusion-table-providers-common = { workspace = true }
+datafusion-table-providers-common = { workspace = true, features = ["bb8"] }
 fallible-iterator = "0.3"
 futures = { workspace = true }
 geo-types = "0.7"

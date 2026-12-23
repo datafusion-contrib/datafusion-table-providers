@@ -66,6 +66,22 @@ impl FlightSqlDriver {
     }
 }
 
+fn is_unauthenticated(err: &arrow_flight::error::FlightError) -> bool {
+    matches!(err, arrow_flight::error::FlightError::Tonic(status) if status.code() == tonic::Code::Unauthenticated)
+}
+
+fn map_flightsql_auth_error(
+    err: arrow_flight::error::FlightError,
+) -> arrow_flight::error::FlightError {
+    if is_unauthenticated(&err) {
+        arrow_flight::error::FlightError::Tonic(Box::new(tonic::Status::unauthenticated(format!(
+            "Authentication failed. Verify username and password.\n{err}"
+        ))))
+    } else {
+        err
+    }
+}
+
 #[async_trait]
 impl FlightDriver for FlightSqlDriver {
     async fn metadata(
@@ -86,9 +102,16 @@ impl FlightDriver for FlightSqlDriver {
         if let Some(username) = options.get(USERNAME) {
             let default_password = "".to_string();
             let password = options.get(PASSWORD).unwrap_or(&default_password);
-            client.handshake(username, password).await.ok();
+            if let Err(err) = client.handshake(username, password).await {
+                if is_unauthenticated(&err) {
+                    return Err(map_flightsql_auth_error(err));
+                }
+            }
         }
-        let info = client.execute(options[QUERY].clone(), None).await?;
+        let info = client
+            .execute(options[QUERY].clone(), None)
+            .await
+            .map_err(map_flightsql_auth_error)?;
         let mut partition_headers = if self.persistent_headers {
             handshake_headers
         } else {
@@ -102,5 +125,28 @@ impl FlightDriver for FlightSqlDriver {
             .clone()
             .with_grpc_headers(partition_headers);
         FlightMetadata::try_new(info, props)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn map_flightsql_auth_error_formats_unauthenticated() {
+        let err = arrow_flight::error::FlightError::Tonic(Box::new(
+            tonic::Status::unauthenticated("bad token"),
+        ));
+        let mapped = map_flightsql_auth_error(err);
+        assert!(mapped.to_string().contains("Authentication failed"));
+        assert!(is_unauthenticated(&mapped));
+
+        let other = arrow_flight::error::FlightError::Tonic(Box::new(tonic::Status::unavailable(
+            "server down",
+        )));
+        assert!(!is_unauthenticated(&other));
+        assert!(!map_flightsql_auth_error(other)
+            .to_string()
+            .contains("Authentication failed"));
     }
 }

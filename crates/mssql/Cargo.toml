@@ -16,7 +16,7 @@ bb8-tiberius = { version = "0.17", default-features = false, features = ["with-t
 chrono = { workspace = true }
 datafusion = { workspace = true, default-features = false, features = ["sql"] }
 datafusion-federation = { workspace = true, features = ["sql"], optional = true }
-datafusion-table-providers-common = { workspace = true }
+datafusion-table-providers-common = { workspace = true, features = ["bb8"] }
 futures = { workspace = true }
 secrecy = { workspace = true }
 snafu = { workspace = true }

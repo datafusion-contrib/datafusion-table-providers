@@ -9,6 +9,7 @@ use snafu::prelude::*;
 use tiberius::{AuthMethod, Config, EncryptionLevel};
 
 use datafusion_table_providers_common::sql::db_connection_pool::{
+    bb8_util::{acquire_conn as acquire_bb8_conn, AcquireError, ConnectFailure, LastConnectError},
     dbconnection::{DbConnection, TableSchemas},
     DbConnectionPool, JoinPushDown,
 };
@@ -40,11 +41,17 @@ pub enum Error {
     #[snafu(display("Authentication failed. Verify the user name and password.\n{source}"))]
     InvalidUsernameOrPassword { source: bb8_tiberius::Error },
 
+    #[snafu(display("Authentication failed. Verify the user name and password.\n{message}"))]
+    InvalidCredentials { message: String },
+
     #[snafu(display("Unable to open the SQL Server database. Ensure it exists and the user can access it.\n{source}"))]
     UnknownDatabase { source: bb8_tiberius::Error },
 
     #[snafu(display("Unable to connect to SQL Server: {source}"))]
     ConnectionError { source: bb8_tiberius::Error },
+
+    #[snafu(display("Unable to connect to SQL Server: {message}"))]
+    ConnectionAcquireError { message: String },
 
     #[snafu(display("Unable to get a SQL Server connection from the pool: {source}"))]
     PoolRunError {
@@ -54,9 +61,70 @@ pub enum Error {
 
 pub type Result<T, E = Error> = std::result::Result<T, E>;
 
+/// Wrapper around `bb8_tiberius::ConnectionManager` that records `connect()` failures
+/// so callers wake up immediately with the real error (including `LOGIN_FAILED`)
+/// instead of waiting for `bb8`'s 30s timeout.
+pub struct TrackingMsSqlManager {
+    inner: bb8_tiberius::ConnectionManager,
+    last_error: Arc<LastConnectError>,
+}
+
+impl bb8::ManageConnection for TrackingMsSqlManager {
+    type Connection = <bb8_tiberius::ConnectionManager as bb8::ManageConnection>::Connection;
+    type Error = <bb8_tiberius::ConnectionManager as bb8::ManageConnection>::Error;
+
+    async fn connect(&self) -> std::result::Result<Self::Connection, Self::Error> {
+        match self.inner.connect().await {
+            Ok(conn) => Ok(conn),
+            Err(e) => {
+                let is_auth_error = matches!(
+                    &e,
+                    bb8_tiberius::Error::Tiberius(tiberius::error::Error::Server(token))
+                        if token.code() == LOGIN_FAILED
+                );
+                self.last_error.record(e.to_string(), is_auth_error);
+                Err(e)
+            }
+        }
+    }
+
+    async fn is_valid(&self, conn: &mut Self::Connection) -> std::result::Result<(), Self::Error> {
+        self.inner.is_valid(conn).await
+    }
+
+    fn has_broken(&self, conn: &mut Self::Connection) -> bool {
+        self.inner.has_broken(conn)
+    }
+}
+
+fn map_connect_failure(failure: ConnectFailure) -> Error {
+    if failure.is_auth_error {
+        Error::InvalidCredentials {
+            message: failure.message,
+        }
+    } else {
+        Error::ConnectionAcquireError {
+            message: failure.message,
+        }
+    }
+}
+
+async fn acquire_conn(
+    pool: &bb8::Pool<TrackingMsSqlManager>,
+    last_error: &LastConnectError,
+) -> Result<MsSqlPooledConnection> {
+    acquire_bb8_conn(pool, last_error)
+        .await
+        .map_err(|err| match err {
+            AcquireError::Connect(failure) => map_connect_failure(failure),
+            AcquireError::Pool(source) => Error::PoolRunError { source },
+        })
+}
+
 /// A pool of connections to Microsoft SQL Server.
 pub struct MsSqlConnectionPool {
-    pool: Arc<bb8::Pool<bb8_tiberius::ConnectionManager>>,
+    pool: Arc<bb8::Pool<TrackingMsSqlManager>>,
+    last_error: Arc<LastConnectError>,
     join_push_down: JoinPushDown,
     schemas: Arc<TableSchemas>,
 }
@@ -219,15 +287,22 @@ impl MsSqlConnectionPool {
             .map_err(map_connection_error)?;
         drop(conn);
 
+        let last_error = Arc::new(LastConnectError::default());
+        let tracking_manager = TrackingMsSqlManager {
+            inner: manager,
+            last_error: Arc::clone(&last_error),
+        };
         let pool = bb8::Pool::builder()
             .max_size(pool_max)
             .min_idle(pool_min)
-            .build(manager)
+            .retry_connection(false)
+            .build(tracking_manager)
             .await
             .map_err(map_connection_error)?;
 
         Ok(Self {
             pool: Arc::new(pool),
+            last_error,
             join_push_down,
             schemas: Arc::default(),
         })
@@ -257,7 +332,7 @@ impl MsSqlConnectionPool {
     ///
     /// Returns an error if a connection can't be established.
     pub async fn connect_direct(&self) -> Result<MsSqlConnection> {
-        let conn = self.pool.get_owned().await.context(PoolRunSnafu)?;
+        let conn = acquire_conn(&self.pool, &self.last_error).await?;
         Ok(self.new_connection(conn))
     }
 }
@@ -319,7 +394,7 @@ impl DbConnectionPool<MsSqlPooledConnection, MsSqlParameter> for MsSqlConnection
         Box<dyn DbConnection<MsSqlPooledConnection, MsSqlParameter>>,
         Box<dyn std::error::Error + Send + Sync>,
     > {
-        let conn = self.pool.get_owned().await.context(PoolRunSnafu)?;
+        let conn = acquire_conn(&self.pool, &self.last_error).await?;
         Ok(Box::new(self.new_connection(conn)))
     }
 
@@ -341,5 +416,35 @@ mod tests {
             (Some("db1".to_string()), Some("sa".to_string()))
         );
         assert_eq!(ado_database_and_user("server=localhost"), (None, None));
+    }
+
+    #[tokio::test]
+    async fn last_connect_error_wakes_waiter_and_maps_auth_error() {
+        let tracker = Arc::new(LastConnectError::default());
+        let start_seq = tracker.current_seq();
+
+        let recorder = Arc::clone(&tracker);
+        tokio::spawn(async move {
+            recorder.record("Login failed for user 'sa' (18456)".to_string(), true);
+        });
+
+        let failure = tracker.wait_since(start_seq).await;
+        let err = map_connect_failure(failure);
+        assert!(
+            matches!(err, Error::InvalidCredentials { .. }),
+            "got {err:?}"
+        );
+        assert!(err.to_string().contains("Authentication failed"));
+        assert!(err.to_string().contains("18456"));
+    }
+
+    #[test]
+    fn map_connect_failure_separates_auth_and_general_errors() {
+        let general = map_connect_failure(ConnectFailure {
+            message: "network unreachable".to_string(),
+            is_auth_error: false,
+        });
+        assert!(matches!(general, Error::ConnectionAcquireError { .. }));
+        assert!(general.to_string().contains("network unreachable"));
     }
 }

@@ -17,7 +17,7 @@ bigdecimal = { workspace = true }
 chrono = { workspace = true }
 datafusion = { workspace = true, default-features = false, features = ["sql"] }
 datafusion-federation = { workspace = true, features = ["sql"], optional = true }
-datafusion-table-providers-common = { workspace = true }
+datafusion-table-providers-common = { workspace = true, features = ["bb8"] }
 futures = { workspace = true }
 num-bigint = { workspace = true }
 oracle = { workspace = true, features = ["chrono"] }

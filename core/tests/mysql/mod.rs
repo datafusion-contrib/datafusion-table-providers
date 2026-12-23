@@ -1187,3 +1187,118 @@ async fn test_mysql_connection_pool_with_schema(port: u16) {
         .expect("schema should be inferred");
     assert_eq!(actual, inferred);
 }
+
+#[tokio::test]
+async fn test_mysql_post_mount_password_invalidation_fails_fast() {
+    use datafusion_table_providers::sql::db_connection_pool::mysqlpool::MySQLConnectionPool;
+    use mysql_async::prelude::Queryable;
+
+    let port = {
+        let mut guard = CONTAINER_MANAGER_INSTANCE.lock().unwrap();
+        let container_manager = guard.as_mut().unwrap();
+        container_manager
+            .start_container(common::start_mysql_docker_container)
+            .await;
+        container_manager.port
+    };
+
+    let admin_pool = common::get_mysql_connection_pool(port)
+        .await
+        .expect("admin pool created");
+    let admin_conn = admin_pool.connect_direct().await.expect("admin conn");
+
+    let user = "it_rotate_user";
+    let initial_pw = "initial-rotate-pw";
+    let rotated_pw = "rotated-broken-pw";
+    {
+        let mut c = admin_conn.conn.lock().await;
+        let _ = c
+            .exec_drop(format!("DROP USER IF EXISTS '{user}'@'%'"), ())
+            .await;
+        c.exec_drop(
+            format!("CREATE USER '{user}'@'%' IDENTIFIED BY '{initial_pw}'"),
+            (),
+        )
+        .await
+        .expect("create user");
+        c.exec_drop(
+            format!("GRANT ALL PRIVILEGES ON mysqldb.* TO '{user}'@'%'"),
+            (),
+        )
+        .await
+        .expect("grant privileges");
+    }
+
+    let mut params = common::get_mysql_params(port);
+    params.insert(
+        "mysql_user".to_string(),
+        secrecy::SecretString::from(user.to_string()),
+    );
+    params.insert(
+        "mysql_pass".to_string(),
+        secrecy::SecretString::from(initial_pw.to_string()),
+    );
+    params.insert(
+        "mysql_pool_min".to_string(),
+        secrecy::SecretString::from("0".to_string()),
+    );
+    let user_pool = MySQLConnectionPool::new(params)
+        .await
+        .expect("user pool created");
+
+    // Verify pool works normally before credential rotation.
+    {
+        let conn = user_pool.connect_direct().await.expect("initial connect");
+        let mut c = conn.conn.lock().await;
+        let _rows: Vec<mysql_async::Row> = c.exec("SELECT 1", ()).await.expect("initial SELECT 1");
+    }
+
+    // Rotate password and kill existing sessions for the user.
+    {
+        let mut c = admin_conn.conn.lock().await;
+        c.exec_drop(
+            format!("ALTER USER '{user}'@'%' IDENTIFIED BY '{rotated_pw}'"),
+            (),
+        )
+        .await
+        .expect("alter user password");
+        let ids: Vec<u64> = c
+            .exec(
+                format!("SELECT ID FROM information_schema.PROCESSLIST WHERE USER = '{user}'"),
+                (),
+            )
+            .await
+            .expect("list user sessions");
+        for id in ids {
+            let _ = c.exec_drop(format!("KILL {id}"), ()).await;
+        }
+    }
+
+    let err = match tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        user_pool.connect_direct(),
+    )
+    .await
+    .expect("post-mount auth failure must fail fast")
+    {
+        Ok(_) => panic!("connect_direct must fail after password rotation"),
+        Err(e) => e,
+    };
+
+    assert!(
+        matches!(
+            err,
+            datafusion_table_providers::sql::db_connection_pool::mysqlpool::Error::InvalidUsernameOrPassword
+        ),
+        "expected InvalidUsernameOrPassword, got {err:?}"
+    );
+    assert!(
+        err.to_string().contains("Authentication failed"),
+        "expected auth message, got: {err}"
+    );
+
+    let mut c = admin_conn.conn.lock().await;
+    let _ = c
+        .exec_drop(format!("DROP USER IF EXISTS '{user}'@'%'"), ())
+        .await;
+}

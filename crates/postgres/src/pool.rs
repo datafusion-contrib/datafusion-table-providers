@@ -21,6 +21,7 @@ use tokio::runtime::Handle;
 use tokio_postgres;
 
 use datafusion_table_providers_common::sql::db_connection_pool::{
+    bb8_util::{acquire_conn as acquire_bb8_conn, AcquireError, ConnectFailure, LastConnectError},
     dbconnection::{AsyncDbConnection, DbConnection, TableSchemas},
     runtime::run_async_with_tokio,
     DbConnectionPool, JoinPushDown, PasswordProvider, StaticPasswordProvider,
@@ -80,6 +81,9 @@ pub enum Error {
     #[snafu(display("Authentication failed. Verify username and password."))]
     InvalidUsernameOrPassword { source: tokio_postgres::Error },
 
+    #[snafu(display("Authentication failed. Verify username and password.\n{message}"))]
+    InvalidCredentials { message: String },
+
     #[snafu(display("Password provider error.\n{source}"))]
     PasswordProviderError {
         source: Box<dyn std::error::Error + Send + Sync>,
@@ -87,6 +91,9 @@ pub enum Error {
 
     #[snafu(display("Task failed to execute on IO runtime.\n{source}"))]
     IoRuntimeError { source: tokio::task::JoinError },
+
+    #[snafu(display("PostgreSQL connection failed.\n{message}"))]
+    ConnectionAcquireError { message: String },
 }
 
 pub type Result<T, E = Error> = std::result::Result<T, E>;
@@ -136,14 +143,16 @@ pub struct ConnectionManager {
     config: Config,
     tls: TlsConnector,
     password_provider: Option<Arc<dyn PasswordProvider>>,
+    last_error: Arc<LastConnectError>,
 }
 
 impl ConnectionManager {
-    fn new(config: Config, tls: TlsConnector) -> Self {
+    fn new(config: Config, tls: TlsConnector, last_error: Arc<LastConnectError>) -> Self {
         Self {
             config,
             tls,
             password_provider: None,
+            last_error,
         }
     }
 
@@ -241,11 +250,61 @@ impl DerefMut for PooledClient {
     }
 }
 
+fn format_connection_error(err: &ConnectionManagerError) -> String {
+    match err {
+        ConnectionManagerError::Postgres(e) => {
+            if let Some(db) = e.as_db_error() {
+                format!("{} ({}): {}", db.severity(), db.code().code(), db.message())
+            } else {
+                e.to_string()
+            }
+        }
+        other => other.to_string(),
+    }
+}
+
 impl bb8::ManageConnection for ConnectionManager {
     type Connection = PooledClient;
     type Error = ConnectionManagerError;
 
     async fn connect(&self) -> std::result::Result<PooledClient, ConnectionManagerError> {
+        match self.connect_inner().await {
+            Ok(conn) => Ok(conn),
+            Err(e) => {
+                let message = format_connection_error(&e);
+                let is_auth_error = matches!(
+                    &e,
+                    ConnectionManagerError::Postgres(pg_err)
+                        if pg_err
+                            .as_db_error()
+                            .is_some_and(|db| db.code() == &tokio_postgres::error::SqlState::INVALID_PASSWORD)
+                );
+                self.last_error.record(message, is_auth_error);
+                Err(e)
+            }
+        }
+    }
+
+    async fn is_valid(
+        &self,
+        conn: &mut PooledClient,
+    ) -> std::result::Result<(), ConnectionManagerError> {
+        if conn.returned_at.elapsed() > CHECK_OUT_PROBE_IDLE_THRESHOLD {
+            conn.simple_query("").await?;
+        }
+        Ok(())
+    }
+
+    fn has_broken(&self, conn: &mut PooledClient) -> bool {
+        // bb8 calls this whenever a connection goes back to the pool, so it is where the idle
+        // period that `is_valid` measures starts.
+        conn.returned_at = Instant::now();
+        conn.is_retired() || conn.is_closed()
+    }
+}
+
+impl ConnectionManager {
+    async fn connect_inner(&self) -> std::result::Result<PooledClient, ConnectionManagerError> {
         let tls = MakeTlsConnector::new(self.tls.clone());
         let (client, connection) = if let Some(provider) = &self.password_provider {
             let password = provider
@@ -274,28 +333,12 @@ impl bb8::ManageConnection for ConnectionManager {
             returned_at: Instant::now(),
         })
     }
-
-    async fn is_valid(
-        &self,
-        conn: &mut PooledClient,
-    ) -> std::result::Result<(), ConnectionManagerError> {
-        if conn.returned_at.elapsed() > CHECK_OUT_PROBE_IDLE_THRESHOLD {
-            conn.simple_query("").await?;
-        }
-        Ok(())
-    }
-
-    fn has_broken(&self, conn: &mut PooledClient) -> bool {
-        // bb8 calls this whenever a connection goes back to the pool, so it is where the idle
-        // period that `is_valid` measures starts.
-        conn.returned_at = Instant::now();
-        conn.is_retired() || conn.is_closed()
-    }
 }
 
 #[derive(Debug)]
 pub struct PostgresConnectionPool {
     pool: Arc<bb8::Pool<ConnectionManager>>,
+    last_error: Arc<LastConnectError>,
     join_push_down: JoinPushDown,
     unsupported_type_action: UnsupportedTypeAction,
     io_handle: Option<Handle>,
@@ -455,7 +498,8 @@ impl PostgresConnectionPool {
 
         let join_push_down = get_join_context(&config);
 
-        let mut manager = ConnectionManager::new(config, tls_connector);
+        let last_error = Arc::new(LastConnectError::default());
+        let mut manager = ConnectionManager::new(config, tls_connector, Arc::clone(&last_error));
         if let Some(provider) = password_provider {
             manager = manager.with_password_provider(provider);
         }
@@ -473,6 +517,7 @@ impl PostgresConnectionPool {
 
         let pool = bb8::Pool::builder()
             .max_size(connection_pool_size)
+            .retry_connection(false)
             .error_sink(Box::new(error_sink))
             .build(manager)
             .await
@@ -480,7 +525,7 @@ impl PostgresConnectionPool {
 
         // Verify the pool by executing a simple query
         {
-            let conn = pool.get().await.map_err(map_pool_run_error)?;
+            let conn = acquire_conn(&pool, &last_error).await?;
             conn.execute("SELECT 1", &[])
                 .await
                 .context(ConnectionPoolSnafu)?;
@@ -488,6 +533,7 @@ impl PostgresConnectionPool {
 
         Ok(PostgresConnectionPool {
             pool: Arc::new(pool),
+            last_error,
             join_push_down,
             unsupported_type_action: UnsupportedTypeAction::default(),
             io_handle: None,
@@ -534,13 +580,14 @@ impl PostgresConnectionPool {
     /// Returns an error if there is a problem creating the connection pool.
     pub async fn connect_direct(&self) -> Result<PostgresConnection> {
         let pool = Arc::clone(&self.pool);
+        let last_error = Arc::clone(&self.last_error);
         let conn = if let Some(handle) = &self.io_handle {
             handle
-                .spawn(async move { pool.get_owned().await.map_err(map_pool_run_error) })
+                .spawn(async move { acquire_conn(&pool, &last_error).await })
                 .await
                 .context(IoRuntimeSnafu)??
         } else {
-            pool.get_owned().await.map_err(map_pool_run_error)?
+            acquire_conn(&pool, &last_error).await?
         };
         Ok(self.new_connection(conn))
     }
@@ -704,6 +751,30 @@ fn parse_certs(buf: &[u8]) -> Result<Vec<Certificate>> {
         .context(FailedToLoadCertSnafu)
 }
 
+fn map_connect_failure(failure: ConnectFailure) -> Error {
+    if failure.is_auth_error {
+        Error::InvalidCredentials {
+            message: failure.message,
+        }
+    } else {
+        Error::ConnectionAcquireError {
+            message: failure.message,
+        }
+    }
+}
+
+async fn acquire_conn(
+    pool: &bb8::Pool<ConnectionManager>,
+    last_error: &LastConnectError,
+) -> Result<bb8::PooledConnection<'static, ConnectionManager>> {
+    acquire_bb8_conn(pool, last_error)
+        .await
+        .map_err(|err| match err {
+            AcquireError::Connect(failure) => map_connect_failure(failure),
+            AcquireError::Pool(e) => map_pool_run_error(e),
+        })
+}
+
 #[derive(Debug, Clone, Copy)]
 struct PostgresErrorSink {}
 
@@ -744,13 +815,14 @@ impl
         Box<dyn std::error::Error + Send + Sync>,
     > {
         let pool = Arc::clone(&self.pool);
+        let last_error = Arc::clone(&self.last_error);
         let conn = if let Some(handle) = &self.io_handle {
             handle
-                .spawn(async move { pool.get_owned().await.map_err(map_pool_run_error) })
+                .spawn(async move { acquire_conn(&pool, &last_error).await })
                 .await
                 .context(IoRuntimeSnafu)??
         } else {
-            let get_conn = async || pool.get_owned().await.map_err(map_pool_run_error);
+            let get_conn = async || acquire_conn(&pool, &last_error).await;
             run_async_with_tokio(get_conn).await?
         };
         Ok(Box::new(
@@ -836,5 +908,38 @@ mod tests {
 
         assert_eq!(config.get_options(), None);
         assert_eq!(config.get_application_name(), None);
+    }
+
+    #[tokio::test]
+    async fn last_connect_error_wakes_waiter_and_maps_auth_error() {
+        let tracker = Arc::new(LastConnectError::default());
+        let start_seq = tracker.current_seq();
+
+        let recorder = Arc::clone(&tracker);
+        tokio::spawn(async move {
+            recorder.record(
+                "FATAL (28P01): password authentication failed for user \"alice\"".to_string(),
+                true,
+            );
+        });
+
+        let failure = tracker.wait_since(start_seq).await;
+        let err = map_connect_failure(failure);
+        assert!(
+            matches!(err, Error::InvalidCredentials { .. }),
+            "got {err:?}"
+        );
+        assert!(err.to_string().contains("Authentication failed"));
+        assert!(err.to_string().contains("28P01"));
+    }
+
+    #[test]
+    fn map_connect_failure_separates_auth_and_general_errors() {
+        let general = map_connect_failure(ConnectFailure {
+            message: "connection refused".to_string(),
+            is_auth_error: false,
+        });
+        assert!(matches!(general, Error::ConnectionAcquireError { .. }));
+        assert!(general.to_string().contains("connection refused"));
     }
 }

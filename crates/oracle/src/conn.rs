@@ -1,6 +1,5 @@
 use async_stream::stream;
 use async_trait::async_trait;
-use bb8_oracle::OracleConnectionManager;
 use datafusion::{
     arrow::datatypes::SchemaRef, common::TableReference, execution::SendableRecordBatchStream,
     physical_plan::stream::RecordBatchStreamAdapter,
@@ -18,7 +17,8 @@ use datafusion_table_providers_common::sql::db_connection_pool::dbconnection::{
     UnableToQueryArrowSnafu,
 };
 
-pub type OraclePooledConnection = bb8::PooledConnection<'static, OracleConnectionManager>;
+pub type OraclePooledConnection =
+    bb8::PooledConnection<'static, crate::pool::TrackingOracleManager>;
 
 pub struct OracleConnection {
     pub conn: OraclePooledConnection,

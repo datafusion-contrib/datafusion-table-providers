@@ -33,6 +33,10 @@ use std::{
     sync::{Arc, LazyLock},
 };
 
+fn is_odbc_auth_state(state: [u8; 5]) -> bool {
+    state == *b"28000"
+}
+
 static ENV: LazyLock<Environment> = LazyLock::new(|| unsafe {
     // Enable connection pooling. Let driver decide wether the attributes of two connection
     // are similar enough to change the attributes of a pooled one, to fit the requested
@@ -53,6 +57,9 @@ static ENV: LazyLock<Environment> = LazyLock::new(|| unsafe {
 pub enum Error {
     #[snafu(display("Missing ODBC connection string parameter: odbc_connection_string"))]
     MissingConnectionString {},
+
+    #[snafu(display("Authentication failed. Verify username and password.\n{message}"))]
+    InvalidUsernameOrPassword { message: String },
 
     #[snafu(display("Invalid parameter: {parameter_name}"))]
     InvalidParameterError { parameter_name: String },
@@ -145,7 +152,21 @@ where
                 )
             })
             .await
-            .map_err(|e| Box::new(e) as Box<dyn std::error::Error + Send + Sync>)??;
+            .map_err(|e| Box::new(e) as Box<dyn std::error::Error + Send + Sync>)?
+            .map_err(|e| {
+                let is_auth = matches!(
+                    &e,
+                    arrow_odbc::odbc_api::Error::Diagnostics { record, .. }
+                        if is_odbc_auth_state(record.state.0)
+                );
+                if is_auth {
+                    Box::new(Error::InvalidUsernameOrPassword {
+                        message: e.to_string(),
+                    }) as Box<dyn std::error::Error + Send + Sync>
+                } else {
+                    Box::new(e) as Box<dyn std::error::Error + Send + Sync>
+                }
+            })?;
 
             Ok(Box::new(ODBCConnection {
                 conn: Arc::new(cxn.into()),
@@ -158,5 +179,16 @@ where
 
     fn join_push_down(&self) -> JoinPushDown {
         JoinPushDown::AllowedFor(self.connection_id.clone())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detects_odbc_auth_sqlstate() {
+        assert!(is_odbc_auth_state(*b"28000"));
+        assert!(!is_odbc_auth_state(*b"08001"));
     }
 }

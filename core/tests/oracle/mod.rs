@@ -1081,3 +1081,106 @@ async fn test_oracle_connection_pool_with_schema() {
         .expect("schema should be inferred");
     assert_eq!(actual, inferred);
 }
+
+#[tokio::test]
+async fn test_oracle_post_mount_password_invalidation_fails_fast() {
+    let port = container_port();
+    let admin_pool = OracleConnectionPool::new(common::get_oracle_params(port))
+        .await
+        .expect("admin pool created");
+    let admin_conn = admin_pool.connect_direct().await.expect("admin conn");
+
+    let user = "it_rotate_user";
+    let initial_pw = "InitialRotatePw1";
+    let rotated_pw = "RotatedBrokenPw2";
+    let _ = admin_conn
+        .conn
+        .execute(&format!("DROP USER {user} CASCADE"), &[]);
+    admin_conn
+        .conn
+        .execute(
+            &format!("CREATE USER {user} IDENTIFIED BY {initial_pw}"),
+            &[],
+        )
+        .expect("create user");
+    admin_conn
+        .conn
+        .execute(&format!("GRANT CREATE SESSION TO {user}"), &[])
+        .expect("grant create session");
+
+    let mut params = common::get_oracle_params(port);
+    params.insert(
+        "user".to_string(),
+        secrecy::SecretString::from(user.to_string()),
+    );
+    params.insert(
+        "password".to_string(),
+        secrecy::SecretString::from(initial_pw.to_string()),
+    );
+    let user_pool = OracleConnectionPool::new(params)
+        .await
+        .expect("user pool created");
+
+    // Verify pool works normally before credential rotation.
+    {
+        let conn = user_pool.connect_direct().await.expect("initial connect");
+        conn.conn
+            .query("SELECT 1 FROM DUAL", &[])
+            .expect("initial SELECT 1 FROM DUAL");
+    }
+
+    // Rotate password and kill active sessions for the user so bb8 must re-authenticate.
+    admin_conn
+        .conn
+        .execute(
+            &format!("ALTER USER {user} IDENTIFIED BY {rotated_pw}"),
+            &[],
+        )
+        .expect("alter user password");
+    let rows = admin_conn
+        .conn
+        .query(
+            &format!(
+                "SELECT sid, serial# FROM v$session WHERE username = '{}'",
+                user.to_uppercase()
+            ),
+            &[],
+        )
+        .expect("list sessions");
+    for row_result in rows {
+        let row = row_result.expect("session row");
+        let sid: i64 = row.get(0).expect("sid");
+        let serial: i64 = row.get(1).expect("serial#");
+        let _ = admin_conn.conn.execute(
+            &format!("ALTER SYSTEM KILL SESSION '{sid},{serial}' IMMEDIATE"),
+            &[],
+        );
+    }
+
+    let err = match tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        user_pool.connect_direct(),
+    )
+    .await
+    .expect("post-mount auth failure must fail fast without 30s bb8 timeout")
+    {
+        Ok(_) => panic!("connect_direct must fail after password rotation"),
+        Err(e) => e,
+    };
+
+    assert!(
+        matches!(
+            err,
+            datafusion_table_providers::sql::db_connection_pool::oraclepool::Error::InvalidCredentials { .. }
+        ),
+        "expected InvalidCredentials, got {err:?}"
+    );
+    assert!(
+        err.to_string().contains("Authentication failed"),
+        "expected auth message, got: {err}"
+    );
+
+    let _ = admin_conn
+        .conn
+        .execute(&format!("DROP USER {user} CASCADE"), &[]);
+}

@@ -12,6 +12,7 @@ arrow = { workspace = true, features = ["ffi"] }
 arrow-schema = { workspace = true, features = ["canonical_extension_types"] }
 async-trait = { workspace = true }
 bigdecimal = { workspace = true }
+bb8 = { workspace = true, optional = true }
 chrono = { workspace = true }
 datafusion = { workspace = true, default-features = false, features = ["sql"] }
 datafusion-federation = { workspace = true, features = ["sql"], optional = true }
@@ -41,6 +42,7 @@ url = { workspace = true }
 [features]
 default = ["federation"]
 federation = ["dep:datafusion-federation"]
+bb8 = ["dep:bb8", "tokio/sync"]
 
 [dev-dependencies]
 datafusion = { workspace = true, default-features = false, features = ["parquet", "sql"] }
