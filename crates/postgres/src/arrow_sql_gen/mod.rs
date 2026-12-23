@@ -384,9 +384,9 @@ pub fn rows_to_arrow(rows: &[Row], projected_schema: &Option<SchemaRef>) -> Resu
                 data_type = Some(DataType::Utf8);
             }
 
-            arrow_fields.push(data_type.clone().map(|data_type| {
+            arrow_fields.push(data_type.clone().map(|dt| {
                 add_extension_type(
-                    build_projected_field(column_name, dt.clone(), projected_schema),
+                    build_projected_field(column_name, dt, projected_schema),
                     column_type.name(),
                 )
             }));
