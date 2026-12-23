@@ -1701,6 +1701,8 @@ async fn test_postgres_post_mount_password_invalidation_fails_fast() {
         ))
         .await
         .expect("rotate password and terminate sessions");
+    // Wait past #813's 1s `CHECK_OUT_PROBE_IDLE_THRESHOLD` so `is_valid()` probes the dead socket.
+    tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
 
     let err = match tokio::time::timeout(
         std::time::Duration::from_secs(10),
