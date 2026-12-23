@@ -329,37 +329,34 @@ mod tests {
 
     #[test]
     fn map_mysql_connection_error_classifies_auth_and_unknown_db() {
-        let auth_err = map_mysql_connection_error(mysql_async::Error::Server(
-            mysql_async::ServerError {
+        let auth_err =
+            map_mysql_connection_error(mysql_async::Error::Server(mysql_async::ServerError {
                 code: 1045,
                 message: "Access denied for user 'alice'@'localhost'".to_string(),
                 state: "28000".to_string(),
-            },
-        ));
+            }));
         assert!(
             matches!(auth_err, Error::InvalidUsernameOrPassword),
             "got {auth_err:?}"
         );
 
-        let unknown_db = map_mysql_connection_error(mysql_async::Error::Server(
-            mysql_async::ServerError {
+        let unknown_db =
+            map_mysql_connection_error(mysql_async::Error::Server(mysql_async::ServerError {
                 code: 1049,
                 message: "Unknown database 'missing'".to_string(),
                 state: "42000".to_string(),
-            },
-        ));
+            }));
         assert!(
             matches!(unknown_db, Error::UnknownMySQLDatabase { .. }),
             "got {unknown_db:?}"
         );
 
-        let other_err = map_mysql_connection_error(mysql_async::Error::Server(
-            mysql_async::ServerError {
+        let other_err =
+            map_mysql_connection_error(mysql_async::Error::Server(mysql_async::ServerError {
                 code: 2003,
                 message: "Can't connect to MySQL server".to_string(),
                 state: "HY000".to_string(),
-            },
-        ));
+            }));
         assert!(
             matches!(other_err, Error::MySQLConnectionError { .. }),
             "got {other_err:?}"

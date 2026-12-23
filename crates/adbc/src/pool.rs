@@ -87,11 +87,7 @@ impl r2d2::HandleError<r2d2_adbc::AdbcError> for AdbcErrorHandler {
     }
 }
 
-fn map_adbc_pool_error(
-    err: r2d2::Error,
-    last_error: &LastAdbcError,
-    start_seq: u64,
-) -> Error {
+fn map_adbc_pool_error(err: r2d2::Error, last_error: &LastAdbcError, start_seq: u64) -> Error {
     if let Some(message) = last_error.latest_since(start_seq) {
         let lower = message.to_lowercase();
         if lower.contains("unauthenticated")

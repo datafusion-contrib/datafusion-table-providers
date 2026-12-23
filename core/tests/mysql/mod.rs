@@ -1221,9 +1221,12 @@ async fn test_mysql_post_mount_password_invalidation_fails_fast() {
         )
         .await
         .expect("create user");
-        c.exec_drop(format!("GRANT ALL PRIVILEGES ON mysqldb.* TO '{user}'@'%'"), ())
-            .await
-            .expect("grant privileges");
+        c.exec_drop(
+            format!("GRANT ALL PRIVILEGES ON mysqldb.* TO '{user}'@'%'"),
+            (),
+        )
+        .await
+        .expect("grant privileges");
     }
 
     let mut params = common::get_mysql_params(port);
@@ -1247,10 +1250,7 @@ async fn test_mysql_post_mount_password_invalidation_fails_fast() {
     {
         let conn = user_pool.connect_direct().await.expect("initial connect");
         let mut c = conn.conn.lock().await;
-        let _rows: Vec<mysql_async::Row> = c
-            .exec("SELECT 1", ())
-            .await
-            .expect("initial SELECT 1");
+        let _rows: Vec<mysql_async::Row> = c.exec("SELECT 1", ()).await.expect("initial SELECT 1");
     }
 
     // Rotate password and kill existing sessions for the user.

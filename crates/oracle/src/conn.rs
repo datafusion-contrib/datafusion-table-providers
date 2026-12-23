@@ -17,7 +17,8 @@ use datafusion_table_providers_common::sql::db_connection_pool::dbconnection::{
     UnableToQueryArrowSnafu,
 };
 
-pub type OraclePooledConnection = bb8::PooledConnection<'static, crate::pool::TrackingOracleManager>;
+pub type OraclePooledConnection =
+    bb8::PooledConnection<'static, crate::pool::TrackingOracleManager>;
 
 pub struct OracleConnection {
     pub conn: OraclePooledConnection,

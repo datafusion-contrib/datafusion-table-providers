@@ -9,9 +9,7 @@ use snafu::prelude::*;
 use tiberius::{AuthMethod, Config, EncryptionLevel};
 
 use datafusion_table_providers_common::sql::db_connection_pool::{
-    bb8_util::{
-        acquire_conn as acquire_bb8_conn, AcquireError, ConnectFailure, LastConnectError,
-    },
+    bb8_util::{acquire_conn as acquire_bb8_conn, AcquireError, ConnectFailure, LastConnectError},
     dbconnection::{DbConnection, TableSchemas},
     DbConnectionPool, JoinPushDown,
 };
@@ -432,7 +430,10 @@ mod tests {
 
         let failure = tracker.wait_since(start_seq).await;
         let err = map_connect_failure(failure);
-        assert!(matches!(err, Error::InvalidCredentials { .. }), "got {err:?}");
+        assert!(
+            matches!(err, Error::InvalidCredentials { .. }),
+            "got {err:?}"
+        );
         assert!(err.to_string().contains("Authentication failed"));
         assert!(err.to_string().contains("18456"));
     }

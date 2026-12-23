@@ -206,21 +206,17 @@ impl CassandraConnectionPool {
     /// Returns an error if the parameters are invalid or the cluster cannot be reached.
     pub async fn new(params: HashMap<String, SecretString>) -> PoolResult<Self> {
         let config = CassandraConfig::from_params(&params)?;
-        let session = config
-            .session_builder()
-            .build()
-            .await
-            .map_err(|e| {
-                if is_cassandra_auth_error(&e.to_string()) {
-                    Error::InvalidUsernameOrPassword {
-                        source: Box::new(e),
-                    }
-                } else {
-                    Error::Connection {
-                        source: Box::new(e),
-                    }
+        let session = config.session_builder().build().await.map_err(|e| {
+            if is_cassandra_auth_error(&e.to_string()) {
+                Error::InvalidUsernameOrPassword {
+                    source: Box::new(e),
                 }
-            })?;
+            } else {
+                Error::Connection {
+                    source: Box::new(e),
+                }
+            }
+        })?;
 
         Ok(Self::from_session(Arc::new(session)))
     }
@@ -353,7 +349,9 @@ mod tests {
 
     #[test]
     fn classifies_cassandra_auth_errors() {
-        assert!(is_cassandra_auth_error("Authentication error: Bad credentials"));
+        assert!(is_cassandra_auth_error(
+            "Authentication error: Bad credentials"
+        ));
         assert!(is_cassandra_auth_error("Invalid credentials"));
         assert!(!is_cassandra_auth_error("connection refused"));
     }

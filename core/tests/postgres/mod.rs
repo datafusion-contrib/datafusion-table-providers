@@ -1669,7 +1669,9 @@ async fn test_postgres_post_mount_password_invalidation_fails_fast() {
         .await;
     admin_conn
         .conn
-        .batch_execute(&format!("CREATE ROLE {role} LOGIN PASSWORD '{initial_pw}';"))
+        .batch_execute(&format!(
+            "CREATE ROLE {role} LOGIN PASSWORD '{initial_pw}';"
+        ))
         .await
         .expect("create role");
 

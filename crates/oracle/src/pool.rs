@@ -13,9 +13,7 @@ use secrecy::{ExposeSecret, SecretString};
 use snafu::prelude::*;
 
 use datafusion_table_providers_common::sql::db_connection_pool::{
-    bb8_util::{
-        acquire_conn as acquire_bb8_conn, AcquireError, ConnectFailure, LastConnectError,
-    },
+    bb8_util::{acquire_conn as acquire_bb8_conn, AcquireError, ConnectFailure, LastConnectError},
     dbconnection::{AsyncDbConnection, DbConnection, TableSchemas},
     DbConnectionPool, JoinPushDown,
 };
@@ -310,12 +308,18 @@ mod tests {
 
         let recorder = Arc::clone(&tracker);
         tokio::spawn(async move {
-            recorder.record("ORA-01017: invalid username/password; logon denied".to_string(), true);
+            recorder.record(
+                "ORA-01017: invalid username/password; logon denied".to_string(),
+                true,
+            );
         });
 
         let failure = tracker.wait_since(start_seq).await;
         let err = map_connect_failure(failure);
-        assert!(matches!(err, Error::InvalidCredentials { .. }), "got {err:?}");
+        assert!(
+            matches!(err, Error::InvalidCredentials { .. }),
+            "got {err:?}"
+        );
         assert!(err.to_string().contains("Authentication failed"));
         assert!(err.to_string().contains("ORA-01017"));
     }

@@ -141,9 +141,9 @@ mod tests {
         assert!(mapped.to_string().contains("Authentication failed"));
         assert!(is_unauthenticated(&mapped));
 
-        let other = arrow_flight::error::FlightError::Tonic(Box::new(
-            tonic::Status::unavailable("server down"),
-        ));
+        let other = arrow_flight::error::FlightError::Tonic(Box::new(tonic::Status::unavailable(
+            "server down",
+        )));
         assert!(!is_unauthenticated(&other));
         assert!(!map_flightsql_auth_error(other)
             .to_string()
