@@ -13,7 +13,7 @@ use datafusion_table_providers_common::{
     util::{self, ns_lookup::verify_ns_lookup_and_tcp_connect},
     UnsupportedTypeAction,
 };
-use native_tls::{Certificate, TlsConnector};
+use native_tls::{Certificate, Identity, TlsConnector};
 use postgres_native_tls::MakeTlsConnector;
 use secrecy::{ExposeSecret, SecretBox, SecretString};
 use snafu::{prelude::*, ResultExt};
@@ -70,6 +70,22 @@ pub enum Error {
         "Certificate loading failed.\n{source}\nEnsure the root certificate path points to a valid certificate."
     ))]
     FailedToLoadCertError { source: native_tls::Error },
+
+    #[snafu(display("Client certificate authentication requires both sslcert and sslkey."))]
+    IncompleteClientCertError,
+
+    #[snafu(display(
+        "Failed to read client certificate or key: {path}.\n{source}\nEnsure sslcert and sslkey point to readable files."
+    ))]
+    FailedToReadClientCertError {
+        path: String,
+        source: std::io::Error,
+    },
+
+    #[snafu(display(
+        "Client certificate loading failed.\n{source}\nEnsure sslcert is a PEM certificate chain and sslkey is an unencrypted PKCS#8 PEM private key."
+    ))]
+    FailedToLoadClientCertError { source: native_tls::Error },
 
     #[snafu(display("TLS connector initialization failed.\n{source}\nVerify SSL mode and root certificate validity"))]
     FailedToBuildTlsConnectorError { source: native_tls::Error },
@@ -305,6 +321,10 @@ pub struct PostgresConnectionPool {
 impl PostgresConnectionPool {
     /// Creates a new instance of `PostgresConnectionPool`.
     ///
+    /// For client certificate authentication, set `sslcert` to a PEM certificate chain
+    /// and `sslkey` to its unencrypted PKCS#8 PEM private key.
+    /// On macOS, loading an ECDSA key fails; RSA keys work.
+    ///
     /// If a `pass` parameter is present, it is wrapped in a [`StaticPasswordProvider`]
     /// internally. For dynamic credentials, use [`new_with_password_provider`](Self::new_with_password_provider).
     ///
@@ -343,12 +363,17 @@ impl PostgresConnectionPool {
         let mut ssl_mode = "verify-full".to_string();
         let mut ssl_rootcert_path: Option<PathBuf> = None;
         let mut static_password: Option<SecretString> = None;
+        let mut ssl_cert_path: Option<String> = None;
+        let mut ssl_key_path: Option<String> = None;
 
         if let Some(pg_connection_string) = params
             .get("connection_string")
             .map(SecretBox::expose_secret)
         {
-            let (str, mode, cert_path, password) = parse_connection_string(pg_connection_string);
+            let (remaining, cert, key) = split_client_cert_params(pg_connection_string);
+            ssl_cert_path = cert;
+            ssl_key_path = key;
+            let (str, mode, cert_path, password) = parse_connection_string(&remaining);
             connection_string = str;
             ssl_mode = mode;
             if password_provider.is_none() {
@@ -406,6 +431,13 @@ impl PostgresConnectionPool {
             ssl_rootcert_path = Some(PathBuf::from(pg_sslrootcert));
         }
 
+        if let Some(path) = params.get("sslcert").map(SecretBox::expose_secret) {
+            ssl_cert_path = Some(path.to_string());
+        }
+        if let Some(path) = params.get("sslkey").map(SecretBox::expose_secret) {
+            ssl_key_path = Some(path.to_string());
+        }
+
         let mode = match ssl_mode.as_str() {
             "disable" => "disable",
             "prefer" => "prefer",
@@ -430,7 +462,9 @@ impl PostgresConnectionPool {
             certs = Some(parse_certs(&buf)?);
         }
 
-        let tls_connector = get_tls_connector(ssl_mode.as_str(), certs)?;
+        let identity = load_client_identity(ssl_cert_path, ssl_key_path).await?;
+
+        let tls_connector = get_tls_connector(ssl_mode.as_str(), certs, identity)?;
         let connector = MakeTlsConnector::new(tls_connector.clone());
 
         // Resolve the password provider: use the caller's, wrap the static password,
@@ -544,6 +578,49 @@ impl PostgresConnectionPool {
         };
         Ok(self.new_connection(conn))
     }
+}
+
+/// Removes `sslcert` and `sslkey` from a connection string, because
+/// `tokio_postgres` does not accept them.
+fn split_client_cert_params(
+    pg_connection_string: &str,
+) -> (String, Option<String>, Option<String>) {
+    let mut remaining = Vec::new();
+    let mut cert = None;
+    let mut key = None;
+
+    for param in pg_connection_string.split_whitespace() {
+        match param.split_once('=') {
+            Some(("sslcert", value)) => cert = Some(value.to_string()),
+            Some(("sslkey", value)) => key = Some(value.to_string()),
+            _ => remaining.push(param),
+        }
+    }
+
+    (remaining.join(" "), cert, key)
+}
+
+/// Loads the client certificate and key used for TLS client authentication.
+async fn load_client_identity(
+    cert_path: Option<String>,
+    key_path: Option<String>,
+) -> Result<Option<Identity>> {
+    let (cert_path, key_path) = match (cert_path, key_path) {
+        (None, None) => return Ok(None),
+        (Some(cert_path), Some(key_path)) => (cert_path, key_path),
+        _ => return IncompleteClientCertSnafu.fail(),
+    };
+
+    let cert = tokio::fs::read(&cert_path)
+        .await
+        .context(FailedToReadClientCertSnafu { path: cert_path })?;
+    let key = tokio::fs::read(&key_path)
+        .await
+        .context(FailedToReadClientCertSnafu { path: key_path })?;
+
+    Identity::from_pkcs8(&cert, &key)
+        .map(Some)
+        .context(FailedToLoadClientCertSnafu)
 }
 
 /// Parses a connection string into components, extracting `sslmode`, `sslrootcert`,
@@ -670,7 +747,11 @@ async fn verify_postgres_config(config: &Config) -> Result<()> {
     Ok(())
 }
 
-fn get_tls_connector(ssl_mode: &str, rootcerts: Option<Vec<Certificate>>) -> Result<TlsConnector> {
+fn get_tls_connector(
+    ssl_mode: &str,
+    rootcerts: Option<Vec<Certificate>>,
+    identity: Option<Identity>,
+) -> Result<TlsConnector> {
     let mut builder = TlsConnector::builder();
 
     if ssl_mode == "disable" {
@@ -681,6 +762,10 @@ fn get_tls_connector(ssl_mode: &str, rootcerts: Option<Vec<Certificate>>) -> Res
         for cert in certs {
             builder.add_root_certificate(cert);
         }
+    }
+
+    if let Some(identity) = identity {
+        builder.identity(identity);
     }
 
     builder
@@ -836,5 +921,42 @@ mod tests {
 
         assert_eq!(config.get_options(), None);
         assert_eq!(config.get_application_name(), None);
+    }
+
+    #[test]
+    fn split_client_cert_params_removes_certificate_paths() {
+        let (remaining, cert, key) = split_client_cert_params(
+            "host=localhost sslcert=/tls/tls.crt user=app sslkey=/tls/tls.key",
+        );
+        assert_eq!(remaining, "host=localhost user=app");
+        assert_eq!(cert.as_deref(), Some("/tls/tls.crt"));
+        assert_eq!(key.as_deref(), Some("/tls/tls.key"));
+    }
+
+    #[tokio::test]
+    async fn client_identity_is_absent_without_parameters() {
+        assert!(load_client_identity(None, None).await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn client_identity_requires_certificate_and_key() {
+        for (cert, key) in [(Some("tls.crt"), None), (None, Some("tls.key"))] {
+            let result =
+                load_client_identity(cert.map(str::to_string), key.map(str::to_string)).await;
+            assert!(matches!(result, Err(Error::IncompleteClientCertError)));
+        }
+    }
+
+    #[tokio::test]
+    async fn client_identity_reports_an_unreadable_file() {
+        let result = load_client_identity(
+            Some("/nonexistent/tls.crt".to_string()),
+            Some("/nonexistent/tls.key".to_string()),
+        )
+        .await;
+        assert!(matches!(
+            result,
+            Err(Error::FailedToReadClientCertError { .. })
+        ));
     }
 }
